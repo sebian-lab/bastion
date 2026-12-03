@@ -1,8 +1,34 @@
-# BASTION v3.0 — Portable SAST, DAST, SCA, Cross-File Taint & Code Health Suite
+# Bastion v3.0 — Portable SAST, DAST, SCA, Cross-File Taint & Code Health Suite
 
-A single, self-contained, portable **SonarQube + Aikido** replacement combining **12 industry-standard open-source GitHub tools** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified CLI binary** (`BASTION.exe`).
+A single, self-contained, cross-platform (**macOS, Linux, Windows**) **SonarQube + Aikido** alternative combining **12 industry-standard open-source GitHub tools** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified CLI binary** (`bastion`).
 
 **Fast zero-dependency mode by default** (~2–10s), with **opt-in long-run modes** for cross-file CodeQL taint analysis, live DAST, compiler-level Rust/C++ checks, and commit-by-commit trend tracking.
+
+## Quick Demo
+
+```text
+╔══════════════════════════════════════════════════════════════════════╗
+║  BASTION v3.0 — Portable SAST, DAST, SCA & Code Health Suite         ║
+╚══════════════════════════════════════════════════════════════════════╝
+  Target   : ./demo-project
+  Mode     : fast   Duration: 2.1s   Files: 9
+  Stack    : C(1), C++(1), CSS(1), Java(1), JavaScript(2), Python(1), Rust(1)
+  Detected : Docker, Vite
+  Health   : LOC:89   Complexity:4   Duplication:0.0% (0 blocks)
+
+  Quality Grade:  F    Score: 0/100   Findings: 27 (collapsed 13 dupes)
+  Severity : CRITICAL:7  HIGH:11  MEDIUM:5  LOW:3  INFO:1
+  Category : SECURITY:18  BUG:4  BEST_PRACTICE:5
+```
+
+## Installation (macOS, Linux, Windows)
+
+1. **Download a prebuilt binary** from [Releases](https://github.com/sebian-lab/bastion/releases) (`bastion-darwin-arm64`, `bastion-linux-amd64`, `bastion-windows-amd64.exe`), or build from source:
+   ```bash
+   git clone https://github.com/sebian-lab/bastion.git
+   cd bastion/src && go build -ldflags="-s -w" -o ../bastion .
+   ```
+2. **First run**: Bastion automatically bootstraps the core scanner engines for your OS/arch into `~/.bastion/bin` (or run `bastion --setup`).
 
 ## Bundled Industry-Standard Open-Source Engines
 
@@ -24,42 +50,42 @@ A single, self-contained, portable **SonarQube + Aikido** replacement combining 
 ## Usage
 
 ### Fast Daily Scan (Default)
-```powershell
-BASTION .
-BASTION . --format html --out report.html
-BASTION . --format json --out report.json
-BASTION . --offline --fail-on high
+```bash
+bastion .
+bastion . --format html --out report.html
+bastion . --format json --out report.json
+bastion . --offline --fail-on high
 ```
 
 ### Long-Run Deep Audit & Enterprise Gates
-```powershell
+```bash
 # Full long-run audit (CodeQL cross-file taint + compiler checks + history snapshot)
-BASTION . --long --format html --out full-report.html
+bastion . --long --format html --out full-report.html
 
 # Individual opt-in flags:
-BASTION . --deep                         # CodeQL cross-file taint analysis
-BASTION . --compiler                     # cargo clippy / clang-tidy + Rust call analysis
-BASTION . --dast http://localhost:8000   # Live DAST (auto-discovers FastAPI /openapi.json + SPA routes)
-BASTION . --dast "http://localhost:8000,http://localhost:5173" --dast-header "X-Admin-Key: dev_key"
-BASTION . --dast http://localhost:8000 --deep  # Full active injection DAST (XSS/SQLi/SSRF/LFI/RCE)
-BASTION . --cloud-k8s                    # Live Trivy Kubernetes cluster audit
-BASTION . --save-history                 # Save snapshot to .BASTION/history.jsonl (enables HTML trend charts)
-BASTION . --new-only --fail-on high      # SonarQube-style "New Code" gate (only fail on newly introduced issues)
-BASTION . --fix                          # Apply deterministic Biome / Oxlint / Ruff auto-fixes before scanning
+bastion . --deep                         # CodeQL cross-file taint analysis
+bastion . --compiler                     # cargo clippy / clang-tidy + Rust call analysis
+bastion . --dast http://localhost:8000   # Live DAST (auto-discovers FastAPI /openapi.json + SPA routes)
+bastion . --dast "http://localhost:8000,http://localhost:5173" --dast-header "X-Admin-Key: dev_key"
+bastion . --dast http://localhost:8000 --deep  # Full active injection DAST (XSS/SQLi/SSRF/LFI/RCE)
+bastion . --cloud-k8s                    # Live Trivy Kubernetes cluster audit
+bastion . --save-history                 # Save snapshot to .bastion/history.jsonl (enables HTML trend charts)
+bastion . --new-only --fail-on high      # SonarQube-style "New Code" gate (only fail on newly introduced issues)
+bastion . --fix                          # Apply deterministic Biome / Oxlint / Ruff auto-fixes before scanning
 ```
 
 ## GitHub Action (Drop-In CI)
 
 ```yaml
-- uses: sebian-lab/BASTION@main
+- uses: sebian-lab/bastion@main
   with:
     fail-on: high
     new-only: "true"
 ```
 
-## Project Config (`.BASTION.yml`)
+## Project Config (`.bastion.yml`)
 
-Drop a `.BASTION.yml` in any repo root (see `.BASTION.yml.example`):
+Drop a `.bastion.yml` in any repo root (see [`.bastion.yml.example`](.bastion.yml.example)):
 
 ```yaml
 fail_on: high
@@ -72,9 +98,9 @@ ignore_rules:
 
 ## Comparison
 
-| Feature | BASTION | SonarQube Community | MegaLinter | Aikido |
+| Feature | Bastion | SonarQube Community | MegaLinter | Aikido |
 |---|---|---|---|---|
-| Zero-Docker Portable Binary | Yes | No (Java + DB) | No (Docker) | SaaS |
+| Zero-Docker Cross-Platform Binary | Yes (macOS/Linux/Win) | No (Java + DB) | No (Docker) | SaaS |
 | Multi-Lang SAST + Taint | Opengrep + CodeQL | Built-in | Partial | Yes |
 | Live DAST (SPA + OpenAPI) | Katana + Nuclei | No | No | Yes |
 | SCA + Malware + Reachability | Trivy + OSV-Scanner | Plugin | Partial | Yes |
