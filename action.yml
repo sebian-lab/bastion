@@ -1,4 +1,4 @@
-name: "CodeGuard Security & Quality Scan"
+name: "BASTION Security & Quality Scan"
 description: "Fast, zero-dependency SAST, SCA, Secrets, DAST & Code Health scanner."
 branding:
   icon: "shield"
@@ -34,23 +34,23 @@ runs:
       with:
         go-version: "1.22"
 
-    - name: Build CodeGuard
+    - name: Build BASTION
       shell: bash
       run: |
         cd "${{ github.action_path }}/src"
-        go build -ldflags="-s -w" -o "${{ github.action_path }}/codeguard" .
+        go build -ldflags="-s -w" -o "${{ github.action_path }}/BASTION" .
 
-    - name: Run CodeGuard Scan
+    - name: Run BASTION Scan
       id: scan
       shell: bash
       run: |
-        FLAGS="--format sarif --out codeguard.sarif --fail-on ${{ inputs.fail-on }}"
+        FLAGS="--format sarif --out BASTION.sarif --fail-on ${{ inputs.fail-on }}"
         if [ "${{ inputs.new-only }}" = "true" ]; then FLAGS="$FLAGS --new-only"; fi
         if [ "${{ inputs.deep }}" = "true" ]; then FLAGS="$FLAGS --deep"; fi
-        "${{ github.action_path }}/codeguard" "${{ inputs.target }}" $FLAGS
+        "${{ github.action_path }}/BASTION" "${{ inputs.target }}" $FLAGS
 
     - name: Upload SARIF to GitHub Security
       if: always() && inputs.upload-sarif == 'true'
       uses: github/codeql-action/upload-sarif@v3
       with:
-        sarif_file: codeguard.sarif
+        sarif_file: BASTION.sarif

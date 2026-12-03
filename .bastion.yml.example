@@ -1,4 +1,4 @@
-# Example .codeguard.yml — drop this in any repository root
+# Example .BASTION.yml — drop this in any repository root
 fail_on: high
 format: cli
 offline: false

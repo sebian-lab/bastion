@@ -14,7 +14,7 @@ $tmpDir = Join-Path $base "_tmp_update"
 New-Item -ItemType Directory -Force -Path $binDir, $tmpDir | Out-Null
 
 function Get-LatestAsset($repo, $pattern) {
-  $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{"User-Agent"="codeguard-updater"}
+  $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{"User-Agent"="BASTION-updater"}
   $asset = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
   if (-not $asset) { throw "No asset matching $pattern in $repo" }
   return @{ Url = $asset.browser_download_url; Tag = $rel.tag_name }

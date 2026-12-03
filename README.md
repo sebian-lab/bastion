@@ -1,6 +1,6 @@
-# CodeGuard v3.0 — Portable SAST, DAST, SCA, Cross-File Taint & Code Health Suite
+# BASTION v3.0 — Portable SAST, DAST, SCA, Cross-File Taint & Code Health Suite
 
-A single, self-contained, portable **SonarQube + Aikido** replacement combining **12 industry-standard open-source GitHub tools** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified CLI binary** (`codeguard.exe`).
+A single, self-contained, portable **SonarQube + Aikido** replacement combining **12 industry-standard open-source GitHub tools** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified CLI binary** (`BASTION.exe`).
 
 **Fast zero-dependency mode by default** (~2–10s), with **opt-in long-run modes** for cross-file CodeQL taint analysis, live DAST, compiler-level Rust/C++ checks, and commit-by-commit trend tracking.
 
@@ -25,41 +25,41 @@ A single, self-contained, portable **SonarQube + Aikido** replacement combining 
 
 ### Fast Daily Scan (Default)
 ```powershell
-codeguard .
-codeguard . --format html --out report.html
-codeguard . --format json --out report.json
-codeguard . --offline --fail-on high
+BASTION .
+BASTION . --format html --out report.html
+BASTION . --format json --out report.json
+BASTION . --offline --fail-on high
 ```
 
 ### Long-Run Deep Audit & Enterprise Gates
 ```powershell
 # Full long-run audit (CodeQL cross-file taint + compiler checks + history snapshot)
-codeguard . --long --format html --out full-report.html
+BASTION . --long --format html --out full-report.html
 
 # Individual opt-in flags:
-codeguard . --deep                         # CodeQL cross-file taint analysis
-codeguard . --compiler                     # cargo clippy / clang-tidy + Rust call analysis
-codeguard . --dast http://localhost:8000   # Live DAST (auto-discovers FastAPI /openapi.json + SPA routes)
-codeguard . --dast "http://localhost:8000,http://localhost:5173" --dast-header "X-Admin-Key: dev_key"
-codeguard . --dast http://localhost:8000 --deep  # Full active injection DAST (XSS/SQLi/SSRF/LFI/RCE)
-codeguard . --cloud-k8s                    # Live Trivy Kubernetes cluster audit
-codeguard . --save-history                 # Save snapshot to .codeguard/history.jsonl (enables HTML trend charts)
-codeguard . --new-only --fail-on high      # SonarQube-style "New Code" gate (only fail on newly introduced issues)
-codeguard . --fix                          # Apply deterministic Biome / Oxlint / Ruff auto-fixes before scanning
+BASTION . --deep                         # CodeQL cross-file taint analysis
+BASTION . --compiler                     # cargo clippy / clang-tidy + Rust call analysis
+BASTION . --dast http://localhost:8000   # Live DAST (auto-discovers FastAPI /openapi.json + SPA routes)
+BASTION . --dast "http://localhost:8000,http://localhost:5173" --dast-header "X-Admin-Key: dev_key"
+BASTION . --dast http://localhost:8000 --deep  # Full active injection DAST (XSS/SQLi/SSRF/LFI/RCE)
+BASTION . --cloud-k8s                    # Live Trivy Kubernetes cluster audit
+BASTION . --save-history                 # Save snapshot to .BASTION/history.jsonl (enables HTML trend charts)
+BASTION . --new-only --fail-on high      # SonarQube-style "New Code" gate (only fail on newly introduced issues)
+BASTION . --fix                          # Apply deterministic Biome / Oxlint / Ruff auto-fixes before scanning
 ```
 
 ## GitHub Action (Drop-In CI)
 
 ```yaml
-- uses: sebian-lab/codeguard@main
+- uses: sebian-lab/BASTION@main
   with:
     fail-on: high
     new-only: "true"
 ```
 
-## Project Config (`.codeguard.yml`)
+## Project Config (`.BASTION.yml`)
 
-Drop a `.codeguard.yml` in any repo root (see `.codeguard.yml.example`):
+Drop a `.BASTION.yml` in any repo root (see `.BASTION.yml.example`):
 
 ```yaml
 fail_on: high
@@ -72,7 +72,7 @@ ignore_rules:
 
 ## Comparison
 
-| Feature | CodeGuard | SonarQube Community | MegaLinter | Aikido |
+| Feature | BASTION | SonarQube Community | MegaLinter | Aikido |
 |---|---|---|---|---|
 | Zero-Docker Portable Binary | Yes | No (Java + DB) | No (Docker) | SaaS |
 | Multi-Lang SAST + Taint | Opengrep + CodeQL | Built-in | Partial | Yes |

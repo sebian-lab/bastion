@@ -28,7 +28,7 @@ func formatCLI(rep Report, noColor bool) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	b.WriteString(c("1;36", "╔══════════════════════════════════════════════════════════════════════╗\n"))
-	b.WriteString(c("1;36", "║  CODEGUARD v3.0 — Portable SAST, DAST, SCA & Code Health Suite       ║\n"))
+	b.WriteString(c("1;36", "║  BASTION v3.0 — Portable SAST, DAST, SCA & Code Health Suite       ║\n"))
 	b.WriteString(c("1;36", "╚══════════════════════════════════════════════════════════════════════╝\n"))
 
 	gradeColor := "1;32"
@@ -176,7 +176,7 @@ func formatCLI(rep Report, noColor bool) string {
 
 func formatMarkdown(rep Report) string {
 	var b strings.Builder
-	b.WriteString("# CodeGuard v3.0 Security & Quality Report\n\n")
+	b.WriteString("# BASTION v3.0 Security & Quality Report\n\n")
 	b.WriteString(fmt.Sprintf("- **Target**: `%s` (Mode: `%s`)\n", rep.Target, rep.Mode))
 	b.WriteString(fmt.Sprintf("- **Quality Grade**: **%s** (%d/100)\n", rep.Summary.Grade, rep.Summary.Score))
 	b.WriteString(fmt.Sprintf("- **Total Findings**: %d (CRITICAL: %d, HIGH: %d, MEDIUM: %d, LOW: %d, INFO: %d)\n",
@@ -309,7 +309,7 @@ func formatHTML(rep Report) string {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CodeGuard v3.0 Report — ` + html.EscapeString(rep.Target) + `</title>
+<title>BASTION v3.0 Report — ` + html.EscapeString(rep.Target) + `</title>
 <style>
   :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --crit:#f85149; --high:#ff7b72; --med:#d29922; --low:#58a6ff; --info:#8b949e; --ok:#3fb950; }
   * { box-sizing:border-box; }
@@ -350,7 +350,7 @@ func formatHTML(rep Report) string {
 <div class="wrap">
   <div class="header">
     <div>
-      <div class="title">CodeGuard v3.0 — Security &amp; Quality Dashboard</div>
+      <div class="title">BASTION v3.0 — Security &amp; Quality Dashboard</div>
       <div class="sub" id="meta"></div>
     </div>
     <div class="grade" id="grade"></div>

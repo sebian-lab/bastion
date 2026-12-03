@@ -22,8 +22,8 @@ func exeName(base string) string {
 	return base
 }
 
-// resolveAssetDirs prefers local portable ./bin and ./semgrep-rules next to codeguard binary,
-// falling back to ~/.codeguard/bin and ~/.codeguard/semgrep-rules.
+// resolveAssetDirs prefers local portable ./bin and ./semgrep-rules next to BASTION binary,
+// falling back to ~/.BASTION/bin and ~/.BASTION/semgrep-rules.
 func resolveAssetDirs(exeDir string) (binDir, rulesRoot string) {
 	localBin := filepath.Join(exeDir, "bin")
 	localRules := filepath.Join(exeDir, "semgrep-rules")
@@ -34,7 +34,7 @@ func resolveAssetDirs(exeDir string) (binDir, rulesRoot string) {
 	if err != nil {
 		return localBin, localRules
 	}
-	cgHome := filepath.Join(home, ".codeguard")
+	cgHome := filepath.Join(home, ".BASTION")
 	return filepath.Join(cgHome, "bin"), filepath.Join(cgHome, "semgrep-rules")
 }
 
@@ -133,21 +133,21 @@ func ensureCoreEngines(binDir string, force bool) {
 				continue
 			}
 		}
-		fmt.Fprintf(os.Stderr, "[codeguard] Bootstrapping %s (%s/%s)...\n", spec.name, runtime.GOOS, runtime.GOARCH)
+		fmt.Fprintf(os.Stderr, "[BASTION] Bootstrapping %s (%s/%s)...\n", spec.name, runtime.GOOS, runtime.GOARCH)
 		url, err := findReleaseAsset(client, spec.repo, spec.match)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[codeguard] warning: %s: %v\n", spec.name, err)
+			fmt.Fprintf(os.Stderr, "[BASTION] warning: %s: %v\n", spec.name, err)
 			continue
 		}
 		if err := downloadAndExtractBinary(client, url, dest, spec.direct, spec.bin); err != nil {
-			fmt.Fprintf(os.Stderr, "[codeguard] warning: failed to install %s: %v\n", spec.name, err)
+			fmt.Fprintf(os.Stderr, "[BASTION] warning: failed to install %s: %v\n", spec.name, err)
 		}
 	}
 }
 
 func findReleaseAsset(client *http.Client, repo string, match func(string) bool) (string, error) {
 	req, _ := http.NewRequest("GET", "https://api.github.com/repos/"+repo+"/releases/latest", nil)
-	req.Header.Set("User-Agent", "codeguard-cli")
+	req.Header.Set("User-Agent", "BASTION-cli")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

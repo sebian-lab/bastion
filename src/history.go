@@ -57,7 +57,7 @@ func gitInfo(root string) (commit, branch string) {
 }
 
 func historyPath(root string) string {
-	return filepath.Join(root, ".codeguard", "history.jsonl")
+	return filepath.Join(root, ".BASTION", "history.jsonl")
 }
 
 func loadHistory(root string) []HistoryEntry {
@@ -86,7 +86,7 @@ func loadHistory(root string) []HistoryEntry {
 }
 
 func saveHistoryEntry(root string, rep Report) error {
-	dir := filepath.Join(root, ".codeguard")
+	dir := filepath.Join(root, ".BASTION")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}

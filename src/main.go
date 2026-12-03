@@ -166,32 +166,32 @@ func main() {
 	noColor := flag.Bool("no-color", false, "Disable ANSI colors in CLI output")
 	listEngines := flag.Bool("list-engines", false, "List all bundled engines and exit")
 
-	// Long-run & enterprise opt-in flags (default `codeguard .` stays fast & zero-deps)
+	// Long-run & enterprise opt-in flags (default `BASTION .` stays fast & zero-deps)
 	longRun := flag.Bool("long", false, "Long-run full audit mode (enables --deep CodeQL + --compiler + --save-history)")
 	deep := flag.Bool("deep", false, "Enable cross-file inter-procedural taint analysis via CodeQL")
 	compiler := flag.Bool("compiler", false, "Enable compiler-level checks (cargo clippy, clang-tidy, osv rust call-analysis)")
 	dastURL := flag.String("dast", "", "Run live DAST against URL(s) (comma-separated or @urls.txt; auto-discovers FastAPI /openapi.json)")
 	dastHeader := flag.String("dast-header", "", "Custom HTTP header(s) for DAST, semicolon-separated (e.g. \"X-Admin-Key: secret;Authorization: Bearer tok\")")
 	cloudK8s := flag.Bool("cloud-k8s", false, "Run Trivy Kubernetes cluster security audit against active kubeconfig context")
-	saveHistory := flag.Bool("save-history", false, "Append scan snapshot to .codeguard/history.jsonl for trend charts & baselines")
+	saveHistory := flag.Bool("save-history", false, "Append scan snapshot to .BASTION/history.jsonl for trend charts & baselines")
 	newOnly := flag.Bool("new-only", false, "SonarQube-style New Code gate: only report findings new since last baseline/git change")
 	autoFix := flag.Bool("fix", false, "Auto-fix deterministic lint/style issues with Biome, Oxlint, and Ruff before scanning")
-	setupEngines := flag.Bool("setup", false, "Download/refresh core cross-platform scanner engines into ~/.codeguard/bin")
+	setupEngines := flag.Bool("setup", false, "Download/refresh core cross-platform scanner engines into ~/.BASTION/bin")
 
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, `CodeGuard v%s — Portable SAST, DAST, SCA, Taint & Code Health Suite
+		fmt.Fprintf(os.Stderr, `BASTION v%s — Portable SAST, DAST, SCA, Taint & Code Health Suite
 
 Usage:
-  codeguard [flags] [target-path]
+  BASTION [flags] [target-path]
 
 Fast Daily Mode (zero dependencies, ~2-10s):
-  codeguard .
-  codeguard . --format html --out report.html
-  codeguard . --new-only --fail-on high
+  BASTION .
+  BASTION . --format html --out report.html
+  BASTION . --new-only --fail-on high
 
 Long-Run Deep Audit Mode:
-  codeguard . --long
-  codeguard . --deep --compiler --dast http://localhost:5173 --save-history --format html --out full.html
+  BASTION . --long
+  BASTION . --deep --compiler --dast http://localhost:5173 --save-history --format html --out full.html
 
 Flags:
 `, version)
@@ -236,7 +236,7 @@ Flags:
 
 	if *setupEngines {
 		ensureCoreEngines(binDir, true)
-		fmt.Println("CodeGuard engines ready in:", binDir)
+		fmt.Println("BASTION engines ready in:", binDir)
 		return
 	}
 
@@ -422,7 +422,7 @@ Flags:
 	}
 
 	rep := Report{
-		Tool:       "codeguard",
+		Tool:       "BASTION",
 		Version:    version,
 		Target:     targetAbs,
 		Mode:       strings.Join(modeParts, "+"),
@@ -470,7 +470,7 @@ Flags:
 			fmt.Fprintf(os.Stderr, "error writing output file: %v\n", err)
 			os.Exit(2)
 		}
-		fmt.Fprintf(os.Stderr, "CodeGuard report written to %s (Grade: %s, Findings: %d, Deduped: %d)\n",
+		fmt.Fprintf(os.Stderr, "BASTION report written to %s (Grade: %s, Findings: %d, Deduped: %d)\n",
 			*outFile, rep.Summary.Grade, rep.Summary.TotalFindings, rep.Summary.Deduplicated)
 	} else {
 		fmt.Print(output)

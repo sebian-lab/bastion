@@ -53,7 +53,7 @@ func runCodeQL(binDir, target string, stack StackInfo, offline bool) EngineResul
 		return EngineResult{Status: st}
 	}
 
-	tmpDir, err := os.MkdirTemp("", "codeguard-codeql-*")
+	tmpDir, err := os.MkdirTemp("", "BASTION-codeql-*")
 	if err != nil {
 		st.Status = "error"
 		st.Note = err.Error()
@@ -333,7 +333,7 @@ func runDAST(binDir, dastSpec string, headers []string, deepDAST bool) EngineRes
 		return EngineResult{Status: st}
 	}
 
-	tmpDir, err := os.MkdirTemp("", "codeguard-dast-*")
+	tmpDir, err := os.MkdirTemp("", "BASTION-dast-*")
 	if err != nil {
 		st.Status = "error"
 		st.Note = err.Error()

@@ -17,11 +17,11 @@ type ProjectConfig struct {
 	IgnoreRules []string
 }
 
-// loadProjectConfig parses .codeguard.yml (or .codeguard.yaml) from target root using Go stdlib.
+// loadProjectConfig parses .BASTION.yml (or .BASTION.yaml) from target root using Go stdlib.
 func loadProjectConfig(root string) ProjectConfig {
 	var cfg ProjectConfig
 	var path string
-	for _, name := range []string{".codeguard.yml", ".codeguard.yaml"} {
+	for _, name := range []string{".BASTION.yml", ".BASTION.yaml"} {
 		p := filepath.Join(root, name)
 		if _, err := os.Stat(p); err == nil {
 			path = p

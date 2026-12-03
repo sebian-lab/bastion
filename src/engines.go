@@ -592,7 +592,7 @@ func runGitleaks(binDir, target string) EngineResult {
 		return EngineResult{Status: st}
 	}
 
-	tmpFile, err := os.CreateTemp("", "codeguard-gitleaks-*.json")
+	tmpFile, err := os.CreateTemp("", "BASTION-gitleaks-*.json")
 	if err != nil {
 		st.Status = "error"
 		st.Note = err.Error()
