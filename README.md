@@ -110,7 +110,7 @@ ignore_rules:
 
 ## Comparison
 
-| Feature | Bastion | Legacy Self-Hosted Servers | Docker Meta-Linters | Cloud AppSec SaaS |
+| Feature | Bastion | [SonarQube](https://www.sonarsource.com/products/sonarqube/) | [MegaLinter](https://github.com/oxsecurity/megalinter) | [Aikido](https://www.aikido.dev/) |
 |---|---|---|---|---|
 | Zero-Docker Cross-Platform Binary | Yes (macOS/Linux/Win) | No (Java + DB) | No (Docker) | SaaS only |
 | Multi-Lang SAST + Taint | Opengrep + CodeQL | Built-in | Partial | Yes |
