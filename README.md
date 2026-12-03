@@ -6,6 +6,8 @@ A single, self-contained, cross-platform (**macOS, Linux, Windows**) security an
 
 ## Quick Demo
 
+![Bastion Security & Quality Dashboard](docs/dashboard.png)
+
 ```text
 ╔══════════════════════════════════════════════════════════════════════╗
 ║  BASTION v3.0 — Portable SAST, DAST, SCA & Code Health Suite         ║
