@@ -35,6 +35,7 @@ Running SAST, DAST, dependency CVEs, secret scanning, linters, and code health n
 - **Cross-engine deduplication** & unified `A`–`F` quality grading
 - **5 output formats**: Colorized CLI, JSON, SARIF 2.1.0, Markdown, and a single-file dark-mode HTML dashboard
 - **Fast by default (~2–10s)**, with opt-in `--deep` (CodeQL cross-file taint), `--dast` (Katana + Nuclei), and `--compiler` (`clippy`/`clang-tidy`)
+- **Built for AI Coding Agents**: Give Claude Code, Cursor, Antigravity, or Codex a single deterministic `--format json` security & lint gate to catch agent-introduced bugs, hallucinations, and leaked secrets before committing
 
 ---
 
@@ -149,13 +150,13 @@ ignore_rules:
 
 ## AI Agent Skill
 
-Install the Bastion skill for Antigravity, Claude Code, Cursor, or Codex:
+Reduce AI coding mistakes automatically — install the Bastion skill for Antigravity, Claude Code, Cursor, or Codex:
 
 ```bash
 npx skills add sebian-lab/bastion
 ```
 
-Defined in [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md) so AI agents can run `bastion . --format json` and fix `CRITICAL`/`HIGH` findings automatically.
+Defined in [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md), it lets agents run `bastion . --format json` after edits to catch and fix security vulnerabilities, leaked secrets, and lint/type mistakes before finishing.
 
 ---
 
