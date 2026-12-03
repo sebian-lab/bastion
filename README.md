@@ -1,6 +1,6 @@
-# Bastion v3.0 — Portable SAST, DAST, SCA, Cross-File Taint & Code Health Suite
+# Bastion — Zero-Config AppSec & Code Quality CLI (SAST, DAST, SCA, Secrets & Health)
 
-A single, self-contained, cross-platform (**macOS, Linux, Windows**) **SonarQube + Aikido** alternative combining **12 industry-standard open-source GitHub tools** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified CLI binary** (`bastion`).
+A single, self-contained, cross-platform (**macOS, Linux, Windows**) security and code-quality CLI combining **12 industry-standard open-source engines** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified binary** (`bastion`).
 
 **Fast zero-dependency mode by default** (~2–10s), with **opt-in long-run modes** for cross-file CodeQL taint analysis, live DAST, compiler-level Rust/C++ checks, and commit-by-commit trend tracking.
 
@@ -98,10 +98,10 @@ ignore_rules:
 
 ## Comparison
 
-| Feature | Bastion | SonarQube Community | MegaLinter | Aikido |
+| Feature | Bastion | Legacy Self-Hosted Servers | Docker Meta-Linters | Cloud AppSec SaaS |
 |---|---|---|---|---|
-| Zero-Docker Cross-Platform Binary | Yes (macOS/Linux/Win) | No (Java + DB) | No (Docker) | SaaS |
+| Zero-Docker Cross-Platform Binary | Yes (macOS/Linux/Win) | No (Java + DB) | No (Docker) | SaaS only |
 | Multi-Lang SAST + Taint | Opengrep + CodeQL | Built-in | Partial | Yes |
 | Live DAST (SPA + OpenAPI) | Katana + Nuclei | No | No | Yes |
 | SCA + Malware + Reachability | Trivy + OSV-Scanner | Plugin | Partial | Yes |
-| Cost | Free (MIT) | Free / Paid | Free | Paid |
+| Privacy & Cost | 100% Local & Free (MIT) | Free / Paid | Free | Paid per seat |
