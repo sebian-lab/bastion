@@ -6,6 +6,8 @@ A single, self-contained, cross-platform (**macOS, Linux, Windows**) security an
 
 ## Quick Demo
 
+![Bastion CLI Demo](docs/demo.gif)
+
 ![Bastion Security & Quality Dashboard](docs/dashboard.png)
 
 ```text
