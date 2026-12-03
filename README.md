@@ -1,101 +1,126 @@
-# Bastion — Zero-Config AppSec & Code Quality CLI (SAST, DAST, SCA, Secrets & Health)
+<div align="center">
+
+# Bastion
+
+**One binary. Twelve security & code-quality engines. Zero Docker.**
 
 [![CI](https://github.com/sebian-lab/bastion/actions/workflows/ci.yml/badge.svg)](https://github.com/sebian-lab/bastion/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sebian-lab/bastion?color=blue)](https://github.com/sebian-lab/bastion/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#installation-15-second-setup)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#install)
 
-A single, self-contained, cross-platform (**macOS, Linux, Windows**) security and code-quality CLI combining **12 industry-standard open-source engines** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified binary** (`bastion`).
+<p>
+  <a href="#install">Install</a> •
+  <a href="#usage">Usage</a> •
+  <a href="#engines">Engines</a> •
+  <a href="#github-action">GitHub Action</a> •
+  <a href="#ai-agent-skill">AI Agent Skill</a> •
+  <a href="#comparison">Comparison</a>
+</p>
 
-**Fast zero-dependency mode by default** (~2–10s), with **opt-in long-run modes** for cross-file CodeQL taint analysis, live DAST, compiler-level Rust/C++ checks, and commit-by-commit trend tracking.
+<br />
 
-## Quick Demo
+<img src="docs/demo.gif" alt="Bastion CLI Demo" width="860" />
 
-![Bastion CLI Demo](docs/demo.gif)
+</div>
 
-| CI New-Code Gate (`--new-only`) | Interactive HTML Dashboard (`--format html`) |
-|---|---|
-| ![Bastion CI New-Code Gate](docs/new-only.gif) | ![Bastion Security & Quality Dashboard](docs/dashboard.png) |
+---
 
-```text
-╔══════════════════════════════════════════════════════════════════════╗
-║  BASTION v3.0 — Portable SAST, DAST, SCA & Code Health Suite         ║
-╚══════════════════════════════════════════════════════════════════════╝
-  Target   : ./demo-project
-  Mode     : fast   Duration: 2.1s   Files: 9
-  Stack    : C(1), C++(1), CSS(1), Java(1), JavaScript(2), Python(1), Rust(1)
-  Detected : Docker, Vite
-  Health   : LOC:89   Complexity:4   Duplication:0.0% (0 blocks)
+## Why Bastion?
 
-  Quality Grade:  F    Score: 0/100   Findings: 27 (collapsed 13 dupes)
-  Severity : CRITICAL:7  HIGH:11  MEDIUM:5  LOW:3  INFO:1
-  Category : SECURITY:18  BUG:4  BEST_PRACTICE:5
-```
+Running SAST, DAST, dependency CVEs, secret scanning, linters, and code health normally means juggling 8–12 separate tools, Docker containers, or paid SaaS platforms.
 
-## Installation (15-Second Setup)
+**Bastion** wraps industry-standard open-source engines into **one fast, cross-platform Go CLI** with:
+- **Zero-config auto-detection** across JS/TS/Vite, Python, Java, C/C++, Rust, Go, CSS, and Docker/IaC
+- **Cross-engine deduplication** & unified `A`–`F` quality grading
+- **5 output formats**: Colorized CLI, JSON, SARIF 2.1.0, Markdown, and a single-file dark-mode HTML dashboard
+- **Fast by default (~2–10s)**, with opt-in `--deep` (CodeQL cross-file taint), `--dast` (Katana + Nuclei), and `--compiler` (`clippy`/`clang-tidy`)
 
-**Windows (PowerShell):**
-```powershell
-irm https://raw.githubusercontent.com/sebian-lab/bastion/main/install.ps1 | iex
-```
+---
+
+## Install
 
 **macOS / Linux:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sebian-lab/bastion/main/install.sh | sh
 ```
 
-**Or build from source:**
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/sebian-lab/bastion/main/install.ps1 | iex
+```
+
+**From source (Go 1.22+):**
 ```bash
 git clone https://github.com/sebian-lab/bastion.git
 cd bastion/src && go build -ldflags="-s -w" -o ../bastion .
 ```
-On first run, Bastion automatically bootstraps the core scanner engines for your OS/arch into `~/.bastion/bin` (or run `bastion --setup`).
 
-## Bundled Industry-Standard Open-Source Engines
+> On first run, Bastion automatically downloads the required scanner binaries for your OS/arch into `~/.bastion/bin` (or run `bastion --setup`).
 
-| Engine | GitHub Repo | Mode | What It Checks |
-|---|---|---|---|
-| **Opengrep** | `opengrep/opengrep` + `semgrep/semgrep-rules` | Default | SAST across **JS/TS/Vite, Java, Python, C/C++, Rust, Docker, HTML** |
-| **Cppcheck** | `danmar/cppcheck` | Default | Deep **C / C++** dataflow, unsafe calls, memory & UB (no compiler needed) |
-| **Biome** | `biomejs/biome` | Default | **JS, TS, JSX, TSX, Vite, CSS, JSON** — linting, security, perf, `--fix` |
-| **Oxlint** | `oxc-project/oxc` | Default | **JS, TS, JSX, TSX, Vite, React** — 500+ correctness & perf rules, `--fix` |
-| **Ruff** | `astral-sh/ruff` | Default | **Python** — Bandit security (`S`), perf (`PERF`), bugs (`B`/`F`), complexity (`C90`), `--fix` |
-| **Gitleaks** | `gitleaks/gitleaks` | Default | **All files** — hardcoded API keys, tokens, credentials & private keys |
-| **Trivy** | `aquasecurity/trivy` | Default / `--cloud-k8s` | **SCA / CVEs**, IaC (`Dockerfile`, Terraform, K8s), plus live Kubernetes cluster audits |
-| **OSV-Scanner** | `google/osv-scanner` | Default | **Google OSV** CVEs, supply-chain malware (`MAL-*`), Go/Rust call analysis + JS/Py reachability tagging |
-| **scc** + **Dup Detector** | `boyter/scc` + built-in Go | Default | **LOC**, **cyclomatic complexity**, and SonarQube-style **copy-paste duplication %** |
-| **CodeQL** | `github/codeql-cli-binaries` | `--deep` / `--long` | **Cross-file inter-procedural taint tracking** (`codeFlows` source → sink traces) |
-| **Katana + Nuclei** | `projectdiscovery/katana` + `nuclei` | `--dast <url>` | **Live DAST**: JS/SPA endpoint crawling + live vulnerability/API/header scanning |
-| **Clippy + Clang-Tidy** | `rust-lang/rust-clippy` + `llvm/clang-tidy` | `--compiler` / `--long` | Full compiler-backed type/lifetime checks when `cargo` / `clang-tidy` exist locally |
+---
 
 ## Usage
 
-### Fast Daily Scan (Default)
+### Fast Daily Scan
 ```bash
-bastion .
-bastion . --format html --out report.html
-bastion . --format json --out report.json
-bastion . --offline --fail-on high
+bastion .                                     # Colorized CLI dashboard
+bastion . --format html --out report.html     # Interactive dark-mode HTML report
+bastion . --format json --out report.json     # Machine-readable JSON
+bastion . --offline --fail-on high            # 100% offline CI quality gate
 ```
 
-### Long-Run Deep Audit & Enterprise Gates
+### Deep Audit, Live DAST & CI Gates
 ```bash
-# Full long-run audit (CodeQL cross-file taint + compiler checks + history snapshot)
-bastion . --long --format html --out full-report.html
-
-# Individual opt-in flags:
-bastion . --deep                         # CodeQL cross-file taint analysis
-bastion . --compiler                     # cargo clippy / clang-tidy + Rust call analysis
-bastion . --dast http://localhost:8000   # Live DAST (auto-discovers FastAPI /openapi.json + SPA routes)
+bastion . --long                              # CodeQL cross-file taint + compiler checks + history
+bastion . --deep                              # CodeQL cross-file taint tracking only
+bastion . --dast http://localhost:8000        # Live DAST (auto-discovers FastAPI /openapi.json + SPA routes)
 bastion . --dast "http://localhost:8000,http://localhost:5173" --dast-header "X-Admin-Key: dev_key"
-bastion . --dast http://localhost:8000 --deep  # Full active injection DAST (XSS/SQLi/SSRF/LFI/RCE)
-bastion . --cloud-k8s                    # Live Trivy Kubernetes cluster audit
-bastion . --save-history                 # Save snapshot to .bastion/history.jsonl (enables HTML trend charts)
-bastion . --new-only --fail-on high      # SonarQube-style "New Code" gate (only fail on newly introduced issues)
-bastion . --fix                          # Apply deterministic Biome / Oxlint / Ruff auto-fixes before scanning
+bastion . --save-history                      # Append snapshot to .bastion/history.jsonl (HTML trend charts)
+bastion . --new-only --fail-on high           # "New Code" gate — fail only on newly introduced issues
+bastion . --fix                               # Auto-fix deterministic Biome / Oxlint / Ruff issues
 ```
 
-## GitHub Action (Drop-In CI)
+### Dashboard & CI Gate Previews
+
+<details>
+<summary><b>Interactive HTML Dashboard & New-Code CI Gate (click to expand)</b></summary>
+<br />
+
+**Interactive Dark-Mode HTML Dashboard (`--format html`)**
+<p align="center">
+  <img src="docs/dashboard.png" alt="Bastion HTML Dashboard" width="860" />
+</p>
+
+**New-Code Quality Gate (`--new-only --fail-on high`)**
+<p align="center">
+  <img src="docs/new-only.gif" alt="Bastion New-Code Gate" width="860" />
+</p>
+
+</details>
+
+---
+
+## Engines
+
+| Layer | Engine | Mode | Coverage |
+|---|---|---|---|
+| **SAST** | [`opengrep/opengrep`](https://github.com/opengrep/opengrep) + [`semgrep-rules`](https://github.com/semgrep/semgrep-rules) | Default | JS/TS/Vite, Java, Python, C/C++, Rust, Docker, HTML |
+| **Cross-File Taint** | [`github/codeql-cli-binaries`](https://github.com/github/codeql-cli-binaries) | `--deep` / `--long` | Inter-procedural source → sink dataflow (`codeFlows`) |
+| **Live DAST** | [`projectdiscovery/katana`](https://github.com/projectdiscovery/katana) + [`nuclei`](https://github.com/projectdiscovery/nuclei) | `--dast <url>` | SPA route crawling, OpenAPI discovery, active web/API checks |
+| **C / C++ Dataflow** | [`danmar/cppcheck`](https://github.com/danmar/cppcheck) | Default | Memory/buffer bugs, UB & perf without needing a compiler |
+| **JS / TS / CSS** | [`biomejs/biome`](https://github.com/biomejs/biome) + [`oxc-project/oxc`](https://github.com/oxc-project/oxc) | Default | 500+ correctness, security, perf & CSS rules (`--fix`) |
+| **Python** | [`astral-sh/ruff`](https://github.com/astral-sh/ruff) | Default | Bandit security (`S`), perf (`PERF`), bugs (`B`/`F`), complexity (`C90`) |
+| **Secrets** | [`gitleaks/gitleaks`](https://github.com/gitleaks/gitleaks) | Default | API keys, tokens, credentials & private keys across all files |
+| **SCA & Malware** | [`aquasecurity/trivy`](https://github.com/aquasecurity/trivy) + [`google/osv-scanner`](https://github.com/google/osv-scanner) | Default / `--cloud-k8s` | Dependency CVEs, `MAL-*` supply-chain malware, reachability & IaC |
+| **Code Health** | [`boyter/scc`](https://github.com/boyter/scc) + built-in detector | Default | LOC, cyclomatic complexity & copy-paste duplication `%` |
+| **Compiler Boost** | `cargo clippy` + `clang-tidy` | `--compiler` / `--long` | Full type/lifetime checks when local toolchains are present |
+
+---
+
+## GitHub Action
+
+Add Bastion to `.github/workflows/security.yml` to upload SARIF findings directly to GitHub's **Security** tab:
 
 ```yaml
 - uses: sebian-lab/bastion@main
@@ -106,7 +131,7 @@ bastion . --fix                          # Apply deterministic Biome / Oxlint / 
 
 ## Project Config (`.bastion.yml`)
 
-Drop a `.bastion.yml` in any repo root (see [`.bastion.yml.example`](.bastion.yml.example)):
+Drop a `.bastion.yml` in your repo root (see [`.bastion.yml.example`](.bastion.yml.example)):
 
 ```yaml
 fail_on: high
@@ -117,9 +142,9 @@ ignore_rules:
   - lint/style/useTemplate
 ```
 
-## AI Agent Skill (`npx skills`)
+## AI Agent Skill
 
-Install the Bastion skill for Antigravity, Claude Code, Cursor, or Codex in one command:
+Install the Bastion skill for Antigravity, Claude Code, Cursor, or Codex:
 
 ```bash
 npx skills add sebian-lab/bastion
@@ -127,11 +152,13 @@ npx skills add sebian-lab/bastion
 
 Defined in [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md) so AI agents can run `bastion . --format json` and fix `CRITICAL`/`HIGH` findings automatically.
 
+---
+
 ## Comparison
 
-| Feature | Bastion | [SonarQube](https://www.sonarsource.com/products/sonarqube/) | [MegaLinter](https://github.com/oxsecurity/megalinter) | [Aikido](https://www.aikido.dev/) |
+| Feature | **Bastion** | [SonarQube](https://www.sonarsource.com/products/sonarqube/) | [MegaLinter](https://github.com/oxsecurity/megalinter) | [Aikido](https://www.aikido.dev/) |
 |---|---|---|---|---|
-| Zero-Docker Cross-Platform Binary | Yes (macOS/Linux/Win) | No (Java + DB) | No (Docker) | SaaS only |
+| Zero-Docker Binary | Yes (macOS/Linux/Win) | No (Java + DB) | No (Docker) | SaaS only |
 | Multi-Lang SAST + Taint | Opengrep + CodeQL | Built-in | Partial | Yes |
 | Live DAST (SPA + OpenAPI) | Katana + Nuclei | No | No | Yes |
 | SCA + Malware + Reachability | Trivy + OSV-Scanner | Plugin | Partial | Yes |
