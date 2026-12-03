@@ -13,6 +13,8 @@ A single, self-contained, cross-platform (**macOS, Linux, Windows**) security an
 
 ![Bastion CLI Demo](docs/demo.gif)
 
+![Bastion CI New-Code Gate](docs/new-only.gif)
+
 ![Bastion Security & Quality Dashboard](docs/dashboard.png)
 
 ```text
@@ -115,9 +117,15 @@ ignore_rules:
   - lint/style/useTemplate
 ```
 
-## AI Agent Skill (`SKILL.md`)
+## AI Agent Skill (`npx skills`)
 
-Bastion ships with an AI coding agent skill at [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md) (compatible with Antigravity, Claude Code, Cursor, and Codex) so AI agents can run `bastion . --format json` and fix `CRITICAL`/`HIGH` findings automatically.
+Install the Bastion skill for Antigravity, Claude Code, Cursor, or Codex in one command:
+
+```bash
+npx skills add sebian-lab/bastion
+```
+
+Defined in [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md) so AI agents can run `bastion . --format json` and fix `CRITICAL`/`HIGH` findings automatically.
 
 ## Comparison
 
