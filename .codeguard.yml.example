@@ -1,0 +1,17 @@
+# Example .codeguard.yml — drop this in any repository root
+fail_on: high
+format: cli
+offline: false
+
+# Optional live DAST target
+# dast: http://localhost:8000
+# dast_header: "X-Admin-Key: dev_key"
+
+exclude:
+  - tests/fixtures/
+  - legacy/
+  - dist/
+
+ignore_rules:
+  - lint/style/useTemplate
+  - DS-0026

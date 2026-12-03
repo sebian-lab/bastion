@@ -1,0 +1,56 @@
+name: "CodeGuard Security & Quality Scan"
+description: "Fast, zero-dependency SAST, SCA, Secrets, DAST & Code Health scanner."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  target:
+    description: "Directory to scan"
+    required: false
+    default: "."
+  fail-on:
+    description: "Minimum severity to fail CI (critical, high, medium, low, none)"
+    required: false
+    default: "high"
+  new-only:
+    description: "Only fail on newly introduced findings"
+    required: false
+    default: "false"
+  deep:
+    description: "Enable CodeQL cross-file taint analysis"
+    required: false
+    default: "false"
+  upload-sarif:
+    description: "Upload SARIF to GitHub Code Scanning"
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: "1.22"
+
+    - name: Build CodeGuard
+      shell: bash
+      run: |
+        cd "${{ github.action_path }}/src"
+        go build -ldflags="-s -w" -o "${{ github.action_path }}/codeguard" .
+
+    - name: Run CodeGuard Scan
+      id: scan
+      shell: bash
+      run: |
+        FLAGS="--format sarif --out codeguard.sarif --fail-on ${{ inputs.fail-on }}"
+        if [ "${{ inputs.new-only }}" = "true" ]; then FLAGS="$FLAGS --new-only"; fi
+        if [ "${{ inputs.deep }}" = "true" ]; then FLAGS="$FLAGS --deep"; fi
+        "${{ github.action_path }}/codeguard" "${{ inputs.target }}" $FLAGS
+
+    - name: Upload SARIF to GitHub Security
+      if: always() && inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: codeguard.sarif

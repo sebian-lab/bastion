@@ -1,0 +1,9 @@
+# Binaries & downloaded scanner engines (auto-bootstrapped at runtime)
+bin/
+semgrep-rules/
+codeguard
+codeguard.exe
+*.exe
+_tmp*/
+.codeguard/
+engines.json
