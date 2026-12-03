@@ -21,14 +21,24 @@ A single, self-contained, cross-platform (**macOS, Linux, Windows**) security an
   Category : SECURITY:18  BUG:4  BEST_PRACTICE:5
 ```
 
-## Installation (macOS, Linux, Windows)
+## Installation (15-Second Setup)
 
-1. **Download a prebuilt binary** from [Releases](https://github.com/sebian-lab/bastion/releases) (`bastion-darwin-arm64`, `bastion-linux-amd64`, `bastion-windows-amd64.exe`), or build from source:
-   ```bash
-   git clone https://github.com/sebian-lab/bastion.git
-   cd bastion/src && go build -ldflags="-s -w" -o ../bastion .
-   ```
-2. **First run**: Bastion automatically bootstraps the core scanner engines for your OS/arch into `~/.bastion/bin` (or run `bastion --setup`).
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/sebian-lab/bastion/main/install.ps1 | iex
+```
+
+**macOS / Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/sebian-lab/bastion/main/install.sh | sh
+```
+
+**Or build from source:**
+```bash
+git clone https://github.com/sebian-lab/bastion.git
+cd bastion/src && go build -ldflags="-s -w" -o ../bastion .
+```
+On first run, Bastion automatically bootstraps the core scanner engines for your OS/arch into `~/.bastion/bin` (or run `bastion --setup`).
 
 ## Bundled Industry-Standard Open-Source Engines
 
