@@ -13,9 +13,9 @@ A single, self-contained, cross-platform (**macOS, Linux, Windows**) security an
 
 ![Bastion CLI Demo](docs/demo.gif)
 
-![Bastion CI New-Code Gate](docs/new-only.gif)
-
-![Bastion Security & Quality Dashboard](docs/dashboard.png)
+| CI New-Code Gate (`--new-only`) | Interactive HTML Dashboard (`--format html`) |
+|---|---|
+| ![Bastion CI New-Code Gate](docs/new-only.gif) | ![Bastion Security & Quality Dashboard](docs/dashboard.png) |
 
 ```text
 ╔══════════════════════════════════════════════════════════════════════╗
