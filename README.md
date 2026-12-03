@@ -1,5 +1,10 @@
 # Bastion — Zero-Config AppSec & Code Quality CLI (SAST, DAST, SCA, Secrets & Health)
 
+[![CI](https://github.com/sebian-lab/bastion/actions/workflows/ci.yml/badge.svg)](https://github.com/sebian-lab/bastion/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sebian-lab/bastion?color=blue)](https://github.com/sebian-lab/bastion/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#installation-15-second-setup)
+
 A single, self-contained, cross-platform (**macOS, Linux, Windows**) security and code-quality CLI combining **12 industry-standard open-source engines** + **738 official `semgrep/semgrep-rules` rule files** behind **1 unified binary** (`bastion`).
 
 **Fast zero-dependency mode by default** (~2–10s), with **opt-in long-run modes** for cross-file CodeQL taint analysis, live DAST, compiler-level Rust/C++ checks, and commit-by-commit trend tracking.
@@ -109,6 +114,10 @@ exclude:
 ignore_rules:
   - lint/style/useTemplate
 ```
+
+## AI Agent Skill (`SKILL.md`)
+
+Bastion ships with an AI coding agent skill at [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md) (compatible with Antigravity, Claude Code, Cursor, and Codex) so AI agents can run `bastion . --format json` and fix `CRITICAL`/`HIGH` findings automatically.
 
 ## Comparison
 
