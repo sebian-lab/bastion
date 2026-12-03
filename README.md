@@ -40,7 +40,12 @@ Running SAST, DAST, dependency CVEs, secret scanning, linters, and code health n
 
 ## Install
 
-**macOS / Linux:**
+**Homebrew (macOS / Linux):**
+```bash
+brew install sebian-lab/tap/bastion
+```
+
+**macOS / Linux (curl):**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sebian-lab/bastion/main/install.sh | sh
 ```
