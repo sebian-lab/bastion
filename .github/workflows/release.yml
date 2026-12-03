@@ -39,7 +39,7 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-        run: go build -ldflags="-s -w" -o "../dist/BASTION-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" .
+        run: go build -ldflags="-s -w" -o "../dist/bastion-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" .
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:

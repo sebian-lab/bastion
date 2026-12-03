@@ -235,7 +235,7 @@ Flags:
 	binDir, rulesRoot := resolveAssetDirs(baseDir)
 
 	if *setupEngines {
-		ensureCoreEngines(binDir, true)
+		ensureCoreEngines(binDir, rulesRoot, true)
 		fmt.Println("BASTION engines ready in:", binDir)
 		return
 	}
@@ -318,7 +318,7 @@ Flags:
 		*offline = true
 	}
 	if !*offline {
-		ensureCoreEngines(binDir, false)
+		ensureCoreEngines(binDir, rulesRoot, false)
 	}
 	stack := detectStack(targetAbs)
 
