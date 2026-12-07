@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -64,40 +66,52 @@ func runCodeQL(binDir, target string, stack StackInfo, offline bool) EngineResul
 	start := time.Now()
 	var findings []Finding
 	var analyzedLangs []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 
 	for _, lp := range targets {
-		dbDir := filepath.Join(tmpDir, "db-"+lp.lang)
-		sarifOut := filepath.Join(tmpDir, lp.lang+".sarif")
+		lp := lp
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dbDir := filepath.Join(tmpDir, "db-"+lp.lang)
+			sarifOut := filepath.Join(tmpDir, lp.lang+".sarif")
 
-		_, _, createErr := runCmd(exe, []string{
-			"database", "create", dbDir,
-			"--source-root=" + target,
-			"--language=" + lp.lang,
-			"--build-mode=none",
-			"--overwrite",
-		}, "")
-		if createErr != nil {
-			continue
-		}
+			_, _, createErr := runCmd(exe, []string{
+				"database", "create", dbDir,
+				"--source-root=" + target,
+				"--language=" + lp.lang,
+				"--build-mode=none",
+				"--overwrite",
+			}, "")
+			if createErr != nil {
+				return
+			}
 
-		analyzeArgs := []string{
-			"database", "analyze", dbDir, lp.pack,
-			"--format=sarif-latest",
-			"--output=" + sarifOut,
-		}
-		if !offline {
-			analyzeArgs = append(analyzeArgs, "--download")
-		}
-		_, _, analyzeErr := runCmd(exe, analyzeArgs, "")
-		if analyzeErr != nil {
-			continue
-		}
-		analyzedLangs = append(analyzedLangs, lp.lang)
+			analyzeArgs := []string{
+				"database", "analyze", dbDir, lp.pack,
+				"--format=sarif-latest",
+				"--output=" + sarifOut,
+			}
+			if !offline {
+				analyzeArgs = append(analyzeArgs, "--download")
+			}
+			_, _, analyzeErr := runCmd(exe, analyzeArgs, "")
+			if analyzeErr != nil {
+				return
+			}
 
-		if data, err := os.ReadFile(sarifOut); err == nil {
-			findings = append(findings, parseCodeQLSARIF(target, data)...)
-		}
+			var langFindings []Finding
+			if data, err := os.ReadFile(sarifOut); err == nil {
+				langFindings = parseCodeQLSARIF(target, data)
+			}
+			mu.Lock()
+			analyzedLangs = append(analyzedLangs, lp.lang)
+			findings = append(findings, langFindings...)
+			mu.Unlock()
+		}()
 	}
+	wg.Wait()
 
 	st.DurationMs = time.Since(start).Milliseconds()
 	if len(analyzedLangs) == 0 {
@@ -344,6 +358,7 @@ func runDAST(binDir, dastSpec string, headers []string, deepDAST bool) EngineRes
 	start := time.Now()
 	urlMap := make(map[string]bool)
 	seenOrigins := make(map[string]bool)
+	var origins []string
 
 	for _, s := range seeds {
 		urlMap[s] = true
@@ -351,41 +366,66 @@ func runDAST(binDir, dastSpec string, headers []string, deepDAST bool) EngineRes
 			origin := u.Scheme + "://" + u.Host
 			if !seenOrigins[origin] {
 				seenOrigins[origin] = true
-				// Auto-discover FastAPI / Swagger / OpenAPI endpoints
-				for _, apiURL := range fetchOpenAPIPaths(origin, headers) {
-					urlMap[apiURL] = true
-				}
+				origins = append(origins, origin)
 			}
 		}
 	}
 
-	// Crawl each seed URL with Katana if available
+	// Run OpenAPI discovery and Katana SPA crawling concurrently across all origins & seeds.
+	var urlMu sync.Mutex
+	var discWG sync.WaitGroup
+
+	for _, origin := range origins {
+		origin := origin
+		discWG.Add(1)
+		go func() {
+			defer discWG.Done()
+			discovered := fetchOpenAPIPaths(origin, headers)
+			if len(discovered) == 0 {
+				return
+			}
+			urlMu.Lock()
+			for _, apiURL := range discovered {
+				if len(urlMap) >= 100 {
+					break
+				}
+				urlMap[apiURL] = true
+			}
+			urlMu.Unlock()
+		}()
+	}
+
 	katanaExe := filepath.Join(binDir, exeName("katana"))
 	if _, err := os.Stat(katanaExe); err == nil {
 		for _, s := range seeds {
-			kArgs := []string{
-				"-u", s, "-jc", "-silent", "-d", "2", "-ct", "10s",
-				"-ef", "png,jpg,jpeg,gif,css,svg,woff,woff2,ico",
-			}
-			for _, h := range headers {
-				kArgs = append(kArgs, "-H", h)
-			}
-			kOut, _, _ := runCmd(katanaExe, kArgs, "")
-			sc := bufio.NewScanner(bytes.NewReader(kOut))
-			for sc.Scan() {
-				u := strings.TrimSpace(sc.Text())
-				if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-					urlMap[u] = true
-					if len(urlMap) >= 100 {
-						break
+			s := s
+			discWG.Add(1)
+			go func() {
+				defer discWG.Done()
+				kArgs := []string{
+					"-u", s, "-jc", "-silent", "-d", "2", "-ct", "10s",
+					"-ef", "png,jpg,jpeg,gif,css,svg,woff,woff2,ico",
+				}
+				for _, h := range headers {
+					kArgs = append(kArgs, "-H", h)
+				}
+				kOut, _, _ := runCmd(katanaExe, kArgs, "")
+				sc := bufio.NewScanner(bytes.NewReader(kOut))
+				urlMu.Lock()
+				for sc.Scan() {
+					u := strings.TrimSpace(sc.Text())
+					if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+						urlMap[u] = true
+						if len(urlMap) >= 100 {
+							break
+						}
 					}
 				}
-			}
-			if len(urlMap) >= 100 {
-				break
-			}
+				urlMu.Unlock()
+			}()
 		}
 	}
+	discWG.Wait()
 
 	urlsFile := filepath.Join(tmpDir, "urls.txt")
 	var urlLines []string
@@ -478,7 +518,7 @@ func runDAST(binDir, dastSpec string, headers []string, deepDAST bool) EngineRes
 // 11. COMPILER-LEVEL CHECKS (cargo clippy + clang-tidy via --compiler or --long)
 var reClangTidy = regexp.MustCompile(`^(.+?):(\d+):(\d+):\s+(warning|error):\s+(.+?)\s+\[([^\]]+)\]$`)
 
-func runCompilerChecks(target string, stack StackInfo) EngineResult {
+func runCompilerChecks(target string, stack StackInfo, cppCompileDB string) EngineResult {
 	st := EngineStatus{Name: "compiler", Repo: "rust-lang/rust-clippy + llvm/clang-tidy"}
 	if !stack.HasRust && !stack.HasCCpp {
 		st.Status = "skipped"
@@ -489,72 +529,101 @@ func runCompilerChecks(target string, stack StackInfo) EngineResult {
 	start := time.Now()
 	var findings []Finding
 	var ran []string
+	var mu sync.Mutex
+	var compWG sync.WaitGroup
 
-	// Rust: cargo clippy
+	// Rust: cargo clippy (runs concurrently with clang-tidy)
 	if stack.HasRust {
 		if _, err := os.Stat(filepath.Join(target, "Cargo.toml")); err == nil {
 			if cargoExe, err := exec.LookPath("cargo"); err == nil {
-				stdout, _, _ := runCmd(cargoExe, []string{"clippy", "--all-targets", "--message-format=json"}, target)
-				ran = append(ran, "clippy")
-				sc := bufio.NewScanner(bytes.NewReader(stdout))
-				sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-				for sc.Scan() {
-					var msg struct {
-						Reason  string `json:"reason"`
-						Message struct {
-							Message string `json:"message"`
-							Level   string `json:"level"`
-							Code    *struct {
-								Code string `json:"code"`
-							} `json:"code"`
-							Spans []struct {
-								FileName    string `json:"file_name"`
-								LineStart   int    `json:"line_start"`
-								ColumnStart int    `json:"column_start"`
-								IsPrimary   bool   `json:"is_primary"`
-							} `json:"spans"`
-						} `json:"message"`
-					}
-					if json.Unmarshal(sc.Bytes(), &msg) != nil || msg.Reason != "compiler-message" {
-						continue
-					}
-					if msg.Message.Level != "warning" && msg.Message.Level != "error" {
-						continue
-					}
-					rule := "clippy"
-					if msg.Message.Code != nil && msg.Message.Code.Code != "" {
-						rule = msg.Message.Code.Code
-					}
-					file, line, col := "", 1, 1
-					for _, sp := range msg.Message.Spans {
-						if sp.IsPrimary || file == "" {
-							file = relPath(target, sp.FileName)
-							line = sp.LineStart
-							col = sp.ColumnStart
+				compWG.Add(1)
+				go func() {
+					defer compWG.Done()
+					stdout, _, _ := runCmd(cargoExe, []string{"clippy", "--all-targets", "--message-format=json"}, target)
+					var rustFindings []Finding
+					sc := bufio.NewScanner(bytes.NewReader(stdout))
+					sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+					for sc.Scan() {
+						var msg struct {
+							Reason  string `json:"reason"`
+							Message struct {
+								Message string `json:"message"`
+								Level   string `json:"level"`
+								Code    *struct {
+									Code string `json:"code"`
+								} `json:"code"`
+								Spans []struct {
+									FileName    string `json:"file_name"`
+									LineStart   int    `json:"line_start"`
+									ColumnStart int    `json:"column_start"`
+									IsPrimary   bool   `json:"is_primary"`
+								} `json:"spans"`
+							} `json:"message"`
 						}
+						if json.Unmarshal(sc.Bytes(), &msg) != nil || msg.Reason != "compiler-message" {
+							continue
+						}
+						if msg.Message.Level != "warning" && msg.Message.Level != "error" {
+							continue
+						}
+						rule := "clippy"
+						if msg.Message.Code != nil && msg.Message.Code.Code != "" {
+							rule = msg.Message.Code.Code
+						}
+						file, line, col := "", 1, 1
+						for _, sp := range msg.Message.Spans {
+							if sp.IsPrimary || file == "" {
+								file = relPath(target, sp.FileName)
+								line = sp.LineStart
+								col = sp.ColumnStart
+							}
+						}
+						sev := "MEDIUM"
+						if msg.Message.Level == "error" {
+							sev = "HIGH"
+						}
+						rustFindings = append(rustFindings, Finding{
+							Engine:   "clippy",
+							RuleID:   rule,
+							Severity: sev,
+							Category: "BUG",
+							File:     file,
+							Line:     line,
+							Column:   col,
+							Message:  msg.Message.Message,
+						})
 					}
-					sev := "MEDIUM"
-					if msg.Message.Level == "error" {
-						sev = "HIGH"
-					}
-					findings = append(findings, Finding{
-						Engine:   "clippy",
-						RuleID:   rule,
-						Severity: sev,
-						Category: "BUG",
-						File:     file,
-						Line:     line,
-						Column:   col,
-						Message:  msg.Message.Message,
-					})
-				}
+					mu.Lock()
+					ran = append(ran, "clippy")
+					findings = append(findings, rustFindings...)
+					mu.Unlock()
+				}()
 			}
 		}
 	}
 
-	// C/C++: clang-tidy if compile_commands.json exists
+	// C/C++: clang-tidy if compile_commands.json exists (parallel worker pool across files)
 	if stack.HasCCpp {
-		if _, err := os.Stat(filepath.Join(target, "compile_commands.json")); err == nil {
+		compileDBPath := ""
+		if cppCompileDB != "" {
+			cand := cppCompileDB
+			if !filepath.IsAbs(cand) {
+				cand = filepath.Join(target, filepath.FromSlash(cppCompileDB))
+			}
+			if fileExists(cand) {
+				compileDBPath = cand
+			}
+		}
+		if compileDBPath == "" {
+			for _, rel := range []string{"compile_commands.json", "build/compile_commands.json", "cmake-build-debug/compile_commands.json"} {
+				cand := filepath.Join(target, filepath.FromSlash(rel))
+				if fileExists(cand) {
+					compileDBPath = cand
+					break
+				}
+			}
+		}
+		if compileDBPath != "" {
 			if ctExe, err := exec.LookPath("clang-tidy"); err == nil {
 				var cppFiles []string
 				_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, err error) error {
@@ -571,35 +640,74 @@ func runCompilerChecks(target string, stack StackInfo) EngineResult {
 					return nil
 				})
 				if len(cppFiles) > 0 {
-					ran = append(ran, "clang-tidy")
-					args := append([]string{"-p", target}, cppFiles...)
-					stdout, _, _ := runCmd(ctExe, args, target)
-					sc := bufio.NewScanner(bytes.NewReader(stdout))
-					for sc.Scan() {
-						if m := reClangTidy.FindStringSubmatch(sc.Text()); len(m) == 7 {
-							var ln, cl int
-							_, _ = fmt.Sscanf(m[2], "%d", &ln)
-							_, _ = fmt.Sscanf(m[3], "%d", &cl)
-							sev := "MEDIUM"
-							if m[4] == "error" {
-								sev = "HIGH"
-							}
-							findings = append(findings, Finding{
-								Engine:   "clang-tidy",
-								RuleID:   m[6],
-								Severity: sev,
-								Category: "BUG",
-								File:     relPath(target, m[1]),
-								Line:     ln,
-								Column:   cl,
-								Message:  m[5],
-							})
+					compWG.Add(1)
+					go func() {
+						defer compWG.Done()
+						dbDir := filepath.Dir(compileDBPath)
+						workers := runtime.NumCPU()
+						if workers < 1 {
+							workers = 1
 						}
-					}
+						if workers > len(cppFiles) {
+							workers = len(cppFiles)
+						}
+						jobsCh := make(chan string, len(cppFiles))
+						for _, f := range cppFiles {
+							jobsCh <- f
+						}
+						close(jobsCh)
+
+						var ctWG sync.WaitGroup
+						var ctMu sync.Mutex
+						var cppFindings []Finding
+						for w := 0; w < workers; w++ {
+							ctWG.Add(1)
+							go func() {
+								defer ctWG.Done()
+								for srcFile := range jobsCh {
+									stdout, _, _ := runCmd(ctExe, []string{"-p", dbDir, srcFile}, target)
+									sc := bufio.NewScanner(bytes.NewReader(stdout))
+									var local []Finding
+									for sc.Scan() {
+										if m := reClangTidy.FindStringSubmatch(sc.Text()); len(m) == 7 {
+											var ln, cl int
+											_, _ = fmt.Sscanf(m[2], "%d", &ln)
+											_, _ = fmt.Sscanf(m[3], "%d", &cl)
+											sev := "MEDIUM"
+											if m[4] == "error" {
+												sev = "HIGH"
+											}
+											local = append(local, Finding{
+												Engine:   "clang-tidy",
+												RuleID:   m[6],
+												Severity: sev,
+												Category: "BUG",
+												File:     relPath(target, m[1]),
+												Line:     ln,
+												Column:   cl,
+												Message:  m[5],
+											})
+										}
+									}
+									if len(local) > 0 {
+										ctMu.Lock()
+										cppFindings = append(cppFindings, local...)
+										ctMu.Unlock()
+									}
+								}
+							}()
+						}
+						ctWG.Wait()
+						mu.Lock()
+						ran = append(ran, "clang-tidy")
+						findings = append(findings, cppFindings...)
+						mu.Unlock()
+					}()
 				}
 			}
 		}
 	}
+	compWG.Wait()
 
 	st.DurationMs = time.Since(start).Milliseconds()
 	if len(ran) == 0 {
@@ -672,27 +780,46 @@ func runTrivyK8s(binDir string) EngineResult {
 	return EngineResult{Status: st, Findings: out}
 }
 
-// 13. DETERMINISTIC AUTO-FIX (--fix)
+// 13. DETERMINISTIC AUTO-FIX (--fix) — runs JS/TS and Python fixers in parallel
 func runAutoFix(binDir, target string, stack StackInfo) []string {
 	var applied []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	// JS/TS/CSS: run biome then oxlint sequentially so they don't race on the same file
 	if stack.HasJS || stack.HasCSS {
-		if exe := filepath.Join(binDir, exeName("biome")); fileExists(exe) {
-			_, _, _ = runCmd(exe, []string{"check", "--write", "."}, target)
-			applied = append(applied, "biome")
-		}
-	}
-	if stack.HasJS {
-		if exe := filepath.Join(binDir, exeName("oxlint")); fileExists(exe) {
-			_, _, _ = runCmd(exe, []string{"--fix", "."}, target)
-			applied = append(applied, "oxlint")
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if exe := filepath.Join(binDir, exeName("biome")); fileExists(exe) {
+				_, _, _ = runCmd(exe, []string{"check", "--write", "."}, target)
+				mu.Lock()
+				applied = append(applied, "biome")
+				mu.Unlock()
+			}
+			if stack.HasJS {
+				if exe := filepath.Join(binDir, exeName("oxlint")); fileExists(exe) {
+					_, _, _ = runCmd(exe, []string{"--fix", "."}, target)
+					mu.Lock()
+					applied = append(applied, "oxlint")
+					mu.Unlock()
+				}
+			}
+		}()
 	}
 	if stack.HasPython {
-		if exe := filepath.Join(binDir, exeName("ruff")); fileExists(exe) {
-			_, _, _ = runCmd(exe, []string{"check", "--fix", target}, "")
-			applied = append(applied, "ruff")
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if exe := filepath.Join(binDir, exeName("ruff")); fileExists(exe) {
+				_, _, _ = runCmd(exe, []string{"check", "--fix", target}, "")
+				mu.Lock()
+				applied = append(applied, "ruff")
+				mu.Unlock()
+			}
+		}()
 	}
+	wg.Wait()
 	return applied
 }
 

@@ -37,6 +37,7 @@ type StackInfo struct {
 	HasCCpp    bool           `json:"-"`
 	HasRust    bool           `json:"-"`
 	HasGo      bool           `json:"-"`
+	HasHTML    bool           `json:"-"`
 	HasDepsIaC bool           `json:"-"`
 }
 

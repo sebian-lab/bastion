@@ -11,7 +11,41 @@ import (
 	"time"
 )
 
-const version = "3.0.0"
+const version = "3.1.0"
+
+// ScanOptions holds all resolved runtime options for single-shot and watch-mode scans.
+type ScanOptions struct {
+	TargetAbs   string
+	BinDir      string
+	RulesRoot   string
+	Format      string
+	OutFile     string
+	Offline     bool
+	FailOn      string
+	NoColor     bool
+	LongRun     bool
+	Deep        bool
+	Compiler    bool
+	DastURL     string
+	DastHeader  string
+	CloudK8s    bool
+	SaveHistory bool
+	NewOnly     bool
+	AutoFix     bool
+	AutoAccept  bool
+	NoAutoConfig bool
+	EnginesFlag string
+	AllowEngine map[string]bool
+	ProjCfg     ProjectConfig
+
+	// Track explicit CLI flags so hot-reloading .bastion.yml never clobbers CLI overrides.
+	CLIFailOn     string
+	CLIFormat     string
+	CLIDastURL    string
+	CLIDastHeader string
+	CLIOffline    bool
+	CLICompiler   bool
+}
 
 func sevRank(s string) int {
 	switch s {
@@ -157,6 +191,240 @@ func smartDeduplicate(findings []Finding) ([]Finding, int) {
 	return out, dedupCount
 }
 
+func buildAllowEngineMap(opts *ScanOptions) map[string]bool {
+	allow := map[string]bool{
+		"opengrep": true, "cppcheck": true, "biome": true, "oxlint": true,
+		"ruff": true, "gitleaks": true, "trivy": true, "osv-scanner": true,
+		"codeql": opts.Deep, "nuclei": opts.DastURL != "", "compiler": opts.Compiler, "trivy-k8s": opts.CloudK8s,
+	}
+	if opts.EnginesFlag != "" {
+		for k := range allow {
+			allow[k] = false
+		}
+		for _, e := range strings.Split(opts.EnginesFlag, ",") {
+			name := strings.TrimSpace(strings.ToLower(e))
+			allow[name] = true
+			if name == "codeql" {
+				opts.Deep = true
+			}
+			if name == "compiler" {
+				opts.Compiler = true
+			}
+		}
+	}
+	return allow
+}
+
+func applyProjectConfigToOptions(opts *ScanOptions) {
+	opts.FailOn = opts.CLIFailOn
+	if opts.FailOn == "none" && opts.ProjCfg.FailOn != "" {
+		opts.FailOn = opts.ProjCfg.FailOn
+	}
+	opts.Format = opts.CLIFormat
+	if opts.Format == "cli" && opts.ProjCfg.Format != "" {
+		opts.Format = opts.ProjCfg.Format
+	}
+	opts.DastURL = opts.CLIDastURL
+	if opts.DastURL == "" && opts.ProjCfg.Dast != "" {
+		opts.DastURL = opts.ProjCfg.Dast
+	}
+	opts.DastHeader = opts.CLIDastHeader
+	if opts.DastHeader == "" && opts.ProjCfg.DastHeader != "" {
+		opts.DastHeader = opts.ProjCfg.DastHeader
+	}
+	opts.Offline = opts.CLIOffline || opts.ProjCfg.Offline
+	opts.Compiler = opts.CLICompiler || opts.ProjCfg.Compiler
+	opts.AllowEngine = buildAllowEngineMap(opts)
+}
+
+// executeScan runs either all enabled engines (subset == nil) or a targeted subset (in --watch mode),
+// merging with cached results from untouched engines for near-instant feedback.
+func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]EngineResult, prevHealth HealthMetrics) (Report, map[string]EngineResult, HealthMetrics) {
+	startAll := time.Now()
+	stack := detectStack(opts.TargetAbs)
+
+	if opts.AutoFix {
+		fixedBy := runAutoFix(opts.BinDir, opts.TargetAbs, stack)
+		if len(fixedBy) > 0 {
+			fmt.Fprintf(os.Stderr, "Auto-fix applied via: %s\n", strings.Join(fixedBy, ", "))
+		}
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	results := make(map[string]EngineResult, len(prevCache)+12)
+	for k, v := range prevCache {
+		if opts.AllowEngine[k] {
+			results[k] = v
+		}
+	}
+
+	health := prevHealth
+	if subset == nil || prevHealth.TotalLines == 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			health = runSCC(opts.BinDir, opts.TargetAbs)
+		}()
+	}
+
+	shouldRun := func(name string) bool {
+		if !opts.AllowEngine[name] {
+			return false
+		}
+		if subset == nil {
+			return true
+		}
+		return subset[name]
+	}
+
+	launch := func(name string, fn func() EngineResult) {
+		if !shouldRun(name) {
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := fn()
+			mu.Lock()
+			results[name] = res
+			mu.Unlock()
+		}()
+	}
+
+	launch("opengrep", func() EngineResult { return runOpengrep(opts.BinDir, opts.RulesRoot, opts.TargetAbs, stack) })
+	launch("cppcheck", func() EngineResult { return runCppcheck(opts.BinDir, opts.TargetAbs, stack, opts.ProjCfg.CppCompileDB) })
+	launch("biome", func() EngineResult { return runBiome(opts.BinDir, opts.TargetAbs, stack) })
+	launch("oxlint", func() EngineResult { return runOxlint(opts.BinDir, opts.TargetAbs, stack) })
+	launch("ruff", func() EngineResult { return runRuff(opts.BinDir, opts.TargetAbs, stack) })
+	launch("gitleaks", func() EngineResult { return runGitleaks(opts.BinDir, opts.TargetAbs) })
+	launch("trivy", func() EngineResult { return runTrivy(opts.BinDir, opts.TargetAbs, stack, opts.Offline) })
+	launch("osv-scanner", func() EngineResult { return runOSVScanner(opts.BinDir, opts.TargetAbs, stack, opts.Offline, opts.Compiler) })
+
+	if opts.Deep || opts.AllowEngine["codeql"] {
+		launch("codeql", func() EngineResult { return runCodeQL(opts.BinDir, opts.TargetAbs, stack, opts.Offline) })
+	}
+	if opts.DastURL != "" {
+		var hdrs []string
+		for _, h := range strings.Split(opts.DastHeader, ";") {
+			if t := strings.TrimSpace(h); t != "" {
+				hdrs = append(hdrs, t)
+			}
+		}
+		launch("nuclei", func() EngineResult { return runDAST(opts.BinDir, opts.DastURL, hdrs, opts.Deep) })
+	}
+	if opts.Compiler || opts.AllowEngine["compiler"] {
+		launch("compiler", func() EngineResult { return runCompilerChecks(opts.TargetAbs, stack, opts.ProjCfg.CppCompileDB) })
+	}
+	if opts.CloudK8s {
+		launch("trivy-k8s", func() EngineResult { return runTrivyK8s(opts.BinDir) })
+	}
+
+	wg.Wait()
+
+	var statuses []EngineStatus
+	var allFindings []Finding
+	for _, res := range results {
+		statuses = append(statuses, res.Status)
+		allFindings = append(allFindings, res.Findings...)
+	}
+
+	sort.Slice(statuses, func(i, j int) bool { return statuses[i].Name < statuses[j].Name })
+	cleanFindings, dedupCount := smartDeduplicate(allFindings)
+	cleanFindings = applyConfigFilters(cleanFindings, opts.ProjCfg)
+	cleanFindings = annotateReachability(opts.TargetAbs, stack, cleanFindings)
+	cleanFindings = attachFingerprints(opts.TargetAbs, cleanFindings)
+
+	history := loadHistory(opts.TargetAbs)
+	if opts.NewOnly {
+		cleanFindings = filterNewOnly(opts.TargetAbs, cleanFindings, history)
+	}
+
+	var modeParts []string
+	if opts.LongRun {
+		modeParts = append(modeParts, "long")
+	} else {
+		if opts.Deep {
+			modeParts = append(modeParts, "deep")
+		}
+		if opts.Compiler {
+			modeParts = append(modeParts, "compiler")
+		}
+	}
+	if opts.DastURL != "" {
+		modeParts = append(modeParts, "dast")
+	}
+	if opts.CloudK8s {
+		modeParts = append(modeParts, "k8s")
+	}
+	if opts.Offline {
+		modeParts = append(modeParts, "offline")
+	}
+	if len(modeParts) == 0 {
+		modeParts = append(modeParts, "fast")
+	}
+
+	rep := Report{
+		Tool:       "BASTION",
+		Version:    version,
+		Target:     opts.TargetAbs,
+		Mode:       strings.Join(modeParts, "+"),
+		Timestamp:  time.Now().Format(time.RFC3339),
+		DurationMs: time.Since(startAll).Milliseconds(),
+		Stack:      stack,
+		Health:     health,
+		Summary:    computeSummary(cleanFindings, dedupCount, opts.NewOnly),
+		Engines:    statuses,
+		Findings:   cleanFindings,
+		History:    history,
+	}
+
+	if opts.SaveHistory && !opts.NewOnly {
+		if err := saveHistoryEntry(opts.TargetAbs, rep); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not save history: %v\n", err)
+		} else {
+			rep.History = loadHistory(opts.TargetAbs)
+		}
+	}
+
+	return rep, results, health
+}
+
+func emitReport(rep Report, opts ScanOptions) {
+	var output string
+	var err error
+	switch strings.ToLower(opts.Format) {
+	case "cli", "text":
+		output = formatCLI(rep, opts.NoColor)
+	case "json":
+		output, err = formatJSON(rep)
+	case "sarif":
+		output, err = formatSARIF(rep)
+	case "html":
+		output = formatHTML(rep)
+	case "md", "markdown":
+		output = formatMarkdown(rep)
+	default:
+		fmt.Fprintf(os.Stderr, "unsupported format: %s (use cli, json, sarif, html, md)\n", opts.Format)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error formatting output: %v\n", err)
+		os.Exit(2)
+	}
+
+	if opts.OutFile != "" {
+		if err := os.WriteFile(opts.OutFile, []byte(output), 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "error writing output file: %v\n", err)
+			os.Exit(2)
+		}
+		fmt.Fprintf(os.Stderr, "BASTION report written to %s (Grade: %s, Findings: %d, Deduped: %d)\n",
+			opts.OutFile, rep.Summary.Grade, rep.Summary.TotalFindings, rep.Summary.Deduplicated)
+	} else {
+		fmt.Print(output)
+	}
+}
+
 func main() {
 	format := flag.String("format", "cli", "Output format: cli, json, sarif, html, md")
 	outFile := flag.String("out", "", "Write report to file instead of stdout")
@@ -165,6 +433,15 @@ func main() {
 	failOn := flag.String("fail-on", "none", "Exit with code 1 if findings >= severity (critical, high, medium, low, none)")
 	noColor := flag.Bool("no-color", false, "Disable ANSI colors in CLI output")
 	listEngines := flag.Bool("list-engines", false, "List all bundled engines and exit")
+
+	// Smart auto-config & live development watch mode
+	watch := flag.Bool("watch", false, "Live dev mode: auto-rescan changed files and incrementally hot-reload .bastion.yml")
+	watchShort := flag.Bool("w", false, "Shorthand for --watch")
+	watchInterval := flag.Duration("watch-interval", 750*time.Millisecond, "Polling interval for --watch mode")
+	initCfg := flag.Bool("init", false, "Interactively detect Vite/Python/C++/URLs and create/sync .bastion.yml")
+	yes := flag.Bool("yes", false, "Auto-accept newly detected project config updates into .bastion.yml without prompting")
+	yesShort := flag.Bool("y", false, "Shorthand for --yes")
+	noAutoConfig := flag.Bool("no-auto-config", false, "Disable automatic project config discovery and .bastion.yml sync")
 
 	// Long-run & enterprise opt-in flags (default `BASTION .` stays fast & zero-deps)
 	longRun := flag.Bool("long", false, "Long-run full audit mode (enables --deep CodeQL + --compiler + --save-history)")
@@ -183,9 +460,12 @@ func main() {
 
 Usage:
   BASTION [flags] [target-path]
+  BASTION watch [target-path]
 
 Fast Daily Mode (zero dependencies, ~2-10s):
-  BASTION .
+  BASTION .                                     # Smart auto-config + fast scan
+  BASTION . --watch                             # Live watch mode with targeted rescans & config hot-reload
+  BASTION . --init                              # Interactive setup/sync for .bastion.yml
   BASTION . --format html --out report.html
   BASTION . --new-only --fail-on high
 
@@ -198,11 +478,18 @@ Flags:
 		flag.PrintDefaults()
 	}
 
-	// Support flags before OR after positional target path
+	// Support flags before OR after positional target path, plus `bastion watch [path]` shorthand
 	var targetArg string
 	var flagArgs []string
 	rawArgs := os.Args[1:]
-	valueFlags := map[string]bool{"format": true, "out": true, "engines": true, "fail-on": true, "dast": true, "dast-header": true}
+	if len(rawArgs) > 0 && rawArgs[0] == "watch" {
+		flagArgs = append(flagArgs, "--watch")
+		rawArgs = rawArgs[1:]
+	}
+	valueFlags := map[string]bool{
+		"format": true, "out": true, "engines": true, "fail-on": true,
+		"dast": true, "dast-header": true, "watch-interval": true,
+	}
 	for i := 0; i < len(rawArgs); i++ {
 		a := rawArgs[i]
 		if strings.HasPrefix(a, "-") {
@@ -219,6 +506,9 @@ Flags:
 		}
 	}
 	_ = flag.CommandLine.Parse(flagArgs)
+
+	watchMode := *watch || *watchShort
+	autoAccept := *yes || *yesShort
 
 	if *longRun {
 		*deep = true
@@ -279,207 +569,65 @@ Flags:
 		os.Exit(2)
 	}
 
-	allowEngine := map[string]bool{
-		"opengrep": true, "cppcheck": true, "biome": true, "oxlint": true,
-		"ruff": true, "gitleaks": true, "trivy": true, "osv-scanner": true,
-		"codeql": *deep, "nuclei": *dastURL != "", "compiler": *compiler, "trivy-k8s": *cloudK8s,
-	}
-	if *enginesFlag != "" {
-		for k := range allowEngine {
-			allowEngine[k] = false
-		}
-		for _, e := range strings.Split(*enginesFlag, ",") {
-			name := strings.TrimSpace(strings.ToLower(e))
-			allowEngine[name] = true
-			if name == "codeql" {
-				*deep = true
-			}
-			if name == "compiler" {
-				*compiler = true
-			}
-		}
-	}
-
-	startAll := time.Now()
 	projCfg := loadProjectConfig(targetAbs)
-	if *failOn == "none" && projCfg.FailOn != "" {
-		*failOn = projCfg.FailOn
-	}
-	if *format == "cli" && projCfg.Format != "" {
-		*format = projCfg.Format
-	}
-	if *dastURL == "" && projCfg.Dast != "" {
-		*dastURL = projCfg.Dast
-	}
-	if *dastHeader == "" && projCfg.DastHeader != "" {
-		*dastHeader = projCfg.DastHeader
-	}
-	if !*offline && projCfg.Offline {
-		*offline = true
-	}
-	if !*offline {
-		ensureCoreEngines(binDir, rulesRoot, false)
-	}
-	stack := detectStack(targetAbs)
 
-	if *autoFix {
-		fixedBy := runAutoFix(binDir, targetAbs, stack)
-		if len(fixedBy) > 0 {
-			fmt.Fprintf(os.Stderr, "Auto-fix applied via: %s\n", strings.Join(fixedBy, ", "))
-		}
-	}
-
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var statuses []EngineStatus
-	var allFindings []Finding
-	var health HealthMetrics
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		health = runSCC(binDir, targetAbs)
-	}()
-
-	launch := func(name string, fn func() EngineResult) {
-		if !allowEngine[name] {
+	// Smart auto-discovery & incremental .bastion.yml sync
+	if !*noAutoConfig || *initCfg {
+		isCLIFormat := strings.EqualFold(*format, "cli") || strings.EqualFold(*format, "text")
+		interactive := isInteractiveTerminal() && !autoAccept && (isCLIFormat || *initCfg)
+		projCfg, _ = syncProjectConfig(targetAbs, projCfg, SyncOptions{
+			Interactive: interactive,
+			AutoAccept:  autoAccept,
+			ForceInit:   *initCfg,
+			Out:         os.Stderr,
+		})
+		if *initCfg && !watchMode {
+			fmt.Fprintln(os.Stderr, "BASTION config sync complete.")
 			return
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			res := fn()
-			mu.Lock()
-			statuses = append(statuses, res.Status)
-			allFindings = append(allFindings, res.Findings...)
-			mu.Unlock()
-		}()
 	}
 
-	launch("opengrep", func() EngineResult { return runOpengrep(binDir, rulesRoot, targetAbs, stack) })
-	launch("cppcheck", func() EngineResult { return runCppcheck(binDir, targetAbs, stack) })
-	launch("biome", func() EngineResult { return runBiome(binDir, targetAbs, stack) })
-	launch("oxlint", func() EngineResult { return runOxlint(binDir, targetAbs, stack) })
-	launch("ruff", func() EngineResult { return runRuff(binDir, targetAbs, stack) })
-	launch("gitleaks", func() EngineResult { return runGitleaks(binDir, targetAbs) })
-	launch("trivy", func() EngineResult { return runTrivy(binDir, targetAbs, stack, *offline) })
-	launch("osv-scanner", func() EngineResult { return runOSVScanner(binDir, targetAbs, stack, *offline, *compiler) })
-
-	if *deep || allowEngine["codeql"] {
-		launch("codeql", func() EngineResult { return runCodeQL(binDir, targetAbs, stack, *offline) })
+	opts := ScanOptions{
+		TargetAbs:     targetAbs,
+		BinDir:        binDir,
+		RulesRoot:     rulesRoot,
+		OutFile:       *outFile,
+		NoColor:       *noColor,
+		LongRun:       *longRun,
+		Deep:          *deep,
+		CloudK8s:      *cloudK8s,
+		SaveHistory:   *saveHistory,
+		NewOnly:       *newOnly,
+		AutoFix:       *autoFix,
+		AutoAccept:    autoAccept,
+		NoAutoConfig:  *noAutoConfig,
+		EnginesFlag:   *enginesFlag,
+		ProjCfg:       projCfg,
+		CLIFailOn:     *failOn,
+		CLIFormat:     *format,
+		CLIDastURL:    *dastURL,
+		CLIDastHeader: *dastHeader,
+		CLIOffline:    *offline,
+		CLICompiler:   *compiler,
 	}
-	if *dastURL != "" {
-		var hdrs []string
-		for _, h := range strings.Split(*dastHeader, ";") {
-			if t := strings.TrimSpace(h); t != "" {
-				hdrs = append(hdrs, t)
-			}
-		}
-		launch("nuclei", func() EngineResult { return runDAST(binDir, *dastURL, hdrs, *deep) })
-	}
-	if *compiler || allowEngine["compiler"] {
-		launch("compiler", func() EngineResult { return runCompilerChecks(targetAbs, stack) })
-	}
-	if *cloudK8s {
-		launch("trivy-k8s", func() EngineResult { return runTrivyK8s(binDir) })
-	}
+	applyProjectConfigToOptions(&opts)
 
-	wg.Wait()
-
-	sort.Slice(statuses, func(i, j int) bool { return statuses[i].Name < statuses[j].Name })
-	cleanFindings, dedupCount := smartDeduplicate(allFindings)
-	cleanFindings = applyConfigFilters(cleanFindings, projCfg)
-	cleanFindings = annotateReachability(targetAbs, stack, cleanFindings)
-	cleanFindings = attachFingerprints(targetAbs, cleanFindings)
-
-	history := loadHistory(targetAbs)
-	if *newOnly {
-		cleanFindings = filterNewOnly(targetAbs, cleanFindings, history)
+	if !opts.Offline {
+		ensureCoreEngines(binDir, rulesRoot, false)
 	}
 
-	var modeParts []string
-	if *longRun {
-		modeParts = append(modeParts, "long")
-	} else {
-		if *deep {
-			modeParts = append(modeParts, "deep")
-		}
-		if *compiler {
-			modeParts = append(modeParts, "compiler")
-		}
-	}
-	if *dastURL != "" {
-		modeParts = append(modeParts, "dast")
-	}
-	if *cloudK8s {
-		modeParts = append(modeParts, "k8s")
-	}
-	if *offline {
-		modeParts = append(modeParts, "offline")
-	}
-	if len(modeParts) == 0 {
-		modeParts = append(modeParts, "fast")
+	if watchMode {
+		runWatchLoop(opts, *watchInterval)
+		return
 	}
 
-	rep := Report{
-		Tool:       "BASTION",
-		Version:    version,
-		Target:     targetAbs,
-		Mode:       strings.Join(modeParts, "+"),
-		Timestamp:  time.Now().Format(time.RFC3339),
-		DurationMs: time.Since(startAll).Milliseconds(),
-		Stack:      stack,
-		Health:     health,
-		Summary:    computeSummary(cleanFindings, dedupCount, *newOnly),
-		Engines:    statuses,
-		Findings:   cleanFindings,
-		History:    history,
-	}
+	rep, _, _ := executeScan(opts, nil, nil, HealthMetrics{})
+	emitReport(rep, opts)
 
-	if *saveHistory && !*newOnly {
-		if err := saveHistoryEntry(targetAbs, rep); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not save history: %v\n", err)
-		} else {
-			rep.History = loadHistory(targetAbs)
-		}
-	}
-
-	var output string
-	switch strings.ToLower(*format) {
-	case "cli", "text":
-		output = formatCLI(rep, *noColor)
-	case "json":
-		output, err = formatJSON(rep)
-	case "sarif":
-		output, err = formatSARIF(rep)
-	case "html":
-		output = formatHTML(rep)
-	case "md", "markdown":
-		output = formatMarkdown(rep)
-	default:
-		fmt.Fprintf(os.Stderr, "unsupported format: %s (use cli, json, sarif, html, md)\n", *format)
-		os.Exit(2)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error formatting output: %v\n", err)
-		os.Exit(2)
-	}
-
-	if *outFile != "" {
-		if err := os.WriteFile(*outFile, []byte(output), 0644); err != nil {
-			fmt.Fprintf(os.Stderr, "error writing output file: %v\n", err)
-			os.Exit(2)
-		}
-		fmt.Fprintf(os.Stderr, "BASTION report written to %s (Grade: %s, Findings: %d, Deduped: %d)\n",
-			*outFile, rep.Summary.Grade, rep.Summary.TotalFindings, rep.Summary.Deduplicated)
-	} else {
-		fmt.Print(output)
-	}
-
-	threshold := strings.ToUpper(*failOn)
+	threshold := strings.ToUpper(opts.FailOn)
 	if threshold != "NONE" && threshold != "" {
 		minRank := sevRank(threshold)
-		for _, f := range cleanFindings {
+		for _, f := range rep.Findings {
 			if sevRank(f.Severity) >= minRank {
 				os.Exit(1)
 			}

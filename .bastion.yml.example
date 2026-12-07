@@ -1,10 +1,17 @@
-# Example .BASTION.yml — drop this in any repository root
+# Example .bastion.yml — drop this in any repository root
+# Bastion auto-detects Vite, Python, C/C++, Docker & .env configs and can
+# incrementally update this file without overwriting your manual edits.
+auto_update: true
 fail_on: high
 format: cli
 offline: false
 
-# Optional live DAST target
-# dast: http://localhost:8000
+# Optional compiler-level checks (clang-tidy / cargo clippy) & C/C++ compile DB
+# compiler: true
+# cpp_compile_db: build/compile_commands.json
+
+# Optional live DAST target (auto-discovered from vite.config.*, FastAPI/Flask/Django, docker-compose, .env)
+# dast: http://localhost:5173,http://localhost:8000
 # dast_header: "X-Admin-Key: dev_key"
 
 exclude:

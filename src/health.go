@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 var dupExts = map[string]bool{
@@ -108,33 +109,43 @@ func computeDuplication(root string) (dupPct float64, dupLines int, dupBlocks in
 	return dupPct, dupLines, dupBlocks
 }
 
-// runSCC collects LOC, total lines, and cyclomatic complexity across 200+ languages via boyter/scc.
+// runSCC collects LOC, total lines, and cyclomatic complexity across 200+ languages via boyter/scc,
+// running the built-in copy-paste duplication detector in parallel.
 func runSCC(binDir, target string) HealthMetrics {
 	hm := HealthMetrics{}
-	hm.DuplicationPct, hm.DuplicatedLines, hm.DuplicatedBlocks = computeDuplication(target)
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		hm.DuplicationPct, hm.DuplicatedLines, hm.DuplicatedBlocks = computeDuplication(target)
+	}()
 
 	exe := filepath.Join(binDir, exeName("scc"))
-	if _, err := os.Stat(exe); err != nil {
-		return hm
+	if _, err := os.Stat(exe); err == nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stdout, _, err := runCmd(exe, []string{"--format", "json", "--no-cocomo", target}, "")
+			if err != nil && len(stdout) == 0 {
+				return
+			}
+			var langs []struct {
+				Name       string `json:"Name"`
+				Lines      int    `json:"Lines"`
+				Code       int    `json:"Code"`
+				Complexity int    `json:"Complexity"`
+			}
+			if json.Unmarshal(bytes.TrimSpace(stdout), &langs) == nil {
+				for _, l := range langs {
+					hm.TotalLines += l.Lines
+					hm.LinesOfCode += l.Code
+					hm.Complexity += l.Complexity
+				}
+			}
+		}()
 	}
 
-	stdout, _, err := runCmd(exe, []string{"--format", "json", "--no-cocomo", target}, "")
-	if err != nil && len(stdout) == 0 {
-		return hm
-	}
-
-	var langs []struct {
-		Name       string `json:"Name"`
-		Lines      int    `json:"Lines"`
-		Code       int    `json:"Code"`
-		Complexity int    `json:"Complexity"`
-	}
-	if json.Unmarshal(bytes.TrimSpace(stdout), &langs) == nil {
-		for _, l := range langs {
-			hm.TotalLines += l.Lines
-			hm.LinesOfCode += l.Code
-			hm.Complexity += l.Complexity
-		}
-	}
+	wg.Wait()
 	return hm
 }

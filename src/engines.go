@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -93,6 +95,12 @@ func runOpengrep(binDir, rulesRoot, target string, stack StackInfo) EngineResult
 	if stack.HasRust {
 		addIfExists("rust")
 	}
+	if stack.HasGo {
+		addIfExists("go")
+	}
+	if stack.HasHTML {
+		addIfExists("html")
+	}
 	if stack.HasDepsIaC {
 		addIfExists("dockerfile")
 	}
@@ -103,7 +111,14 @@ func runOpengrep(binDir, rulesRoot, target string, stack StackInfo) EngineResult
 		return EngineResult{Status: st}
 	}
 
-	args := []string{"scan", "--json", "--quiet"}
+	jobs := runtime.NumCPU()
+	if jobs < 1 {
+		jobs = 1
+	}
+	args := []string{"scan", "--json", "--quiet", "-j", strconv.Itoa(jobs)}
+	for _, ex := range []string{"node_modules", "dist", "build", ".venv", "venv", "target", "vendor", ".git", "__pycache__"} {
+		args = append(args, "--exclude", ex)
+	}
 	for _, d := range langDirs {
 		args = append(args, "--config", d)
 	}
@@ -218,7 +233,7 @@ func extractCWE(s string) string {
 }
 
 // 2. CPPCHECK (Deep C/C++ Dataflow, Memory Leaks, Null-Ptr, UB without compiler)
-func runCppcheck(binDir, target string, stack StackInfo) EngineResult {
+func runCppcheck(binDir, target string, stack StackInfo, cppCompileDB string) EngineResult {
 	st := EngineStatus{Name: "cppcheck", Repo: "danmar/cppcheck"}
 	if !stack.HasCCpp {
 		st.Status = "skipped"
@@ -227,20 +242,43 @@ func runCppcheck(binDir, target string, stack StackInfo) EngineResult {
 	}
 	exe := filepath.Join(binDir, "cppcheck", exeName("cppcheck"))
 	if _, err := os.Stat(exe); err != nil {
-		st.Status = "skipped"
-		st.Note = "cppcheck.exe not found"
-		return EngineResult{Status: st}
+		if sysExe, lookErr := exec.LookPath("cppcheck"); lookErr == nil {
+			exe = sysExe
+		} else {
+			st.Status = "skipped"
+			st.Note = "cppcheck not found (install cppcheck or run update-engines.ps1)"
+			return EngineResult{Status: st}
+		}
 	}
 
-	start := time.Now()
-	_, stderr, _ := runCmd(exe, []string{
+	jobs := runtime.NumCPU()
+	if jobs < 1 {
+		jobs = 1
+	}
+	args := []string{
+		"-j", strconv.Itoa(jobs),
 		"--enable=warning,style,performance,portability",
 		"--xml",
 		"--xml-version=2",
 		"--quiet",
 		"--suppress=missingIncludeSystem",
-		target,
-	}, "")
+	}
+	if cppCompileDB != "" {
+		dbFull := cppCompileDB
+		if !filepath.IsAbs(dbFull) {
+			dbFull = filepath.Join(target, filepath.FromSlash(cppCompileDB))
+		}
+		if fileExists(dbFull) {
+			args = append(args, "--project="+dbFull)
+		} else {
+			args = append(args, target)
+		}
+	} else {
+		args = append(args, target)
+	}
+
+	start := time.Now()
+	_, stderr, _ := runCmd(exe, args, "")
 	st.DurationMs = time.Since(start).Milliseconds()
 
 	var parsed struct {
@@ -511,7 +549,6 @@ func runRuff(binDir, target string, stack StackInfo) EngineResult {
 	stdout, _, _ := runCmd(exe, []string{
 		"check",
 		"--output-format", "json",
-		"--no-cache",
 		"--select", "E,W,F,B,S,PERF,C90,UP,SIM",
 		target,
 	}, "")
