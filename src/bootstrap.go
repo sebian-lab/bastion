@@ -3,17 +3,85 @@ package main
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	maxBinaryBytes   = 250 * 1024 * 1024 // 250 MB cap against zip/tar bombs
+	maxRuleFileBytes = 2 * 1024 * 1024   // 2 MB cap per YAML rule file
+	maxChecksumBytes = 1 * 1024 * 1024   // 1 MB cap for checksums.txt
+)
+
+var allowedDownloadHosts = map[string]bool{
+	"github.com":                           true,
+	"api.github.com":                       true,
+	"objects.githubusercontent.com":        true,
+	"release-assets.githubusercontent.com": true,
+	"codeload.github.com":                  true,
+	"raw.githubusercontent.com":            true,
+}
+
+func validateDownloadURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("insecure download scheme %q (https required)", u.Scheme)
+	}
+	host := strings.ToLower(u.Hostname())
+	if !allowedDownloadHosts[host] {
+		return fmt.Errorf("untrusted download host %q", host)
+	}
+	return nil
+}
+
+func newSecureHTTPClient(timeout time.Duration) *http.Client {
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
+		Proxy: http.ProxyFromEnvironment,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			return validateDownloadURL(req.URL.String())
+		},
+	}
+}
+
+// safeJoin joins base and rel and guarantees the resulting path cannot escape base (Zip-Slip / Tar-Slip guard).
+func safeJoin(base, rel string) (string, error) {
+	cleanBase := filepath.Clean(base)
+	dest := filepath.Clean(filepath.Join(cleanBase, filepath.FromSlash(rel)))
+	r, err := filepath.Rel(cleanBase, dest)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
+		return "", fmt.Errorf("archive entry escapes destination directory: %q", rel)
+	}
+	return dest, nil
+}
 
 func exeName(base string) string {
 	if runtime.GOOS == "windows" {
@@ -46,6 +114,12 @@ type engineSpec struct {
 	bin      string
 	prefix   string // optional binary prefix inside archive (e.g. "oxlint", "opengrep")
 	copyDLLs bool
+}
+
+type releaseAsset struct {
+	Name   string
+	URL    string
+	SHA256 string // lowercase hex if available from GitHub digest or checksums asset
 }
 
 func platformEngineSpecs() []engineSpec {
@@ -247,34 +321,57 @@ func ensureCoreEngines(binDir, rulesRoot string, force bool) {
 		}
 	}
 	_ = os.MkdirAll(binDir, 0755)
-	client := &http.Client{Timeout: 120 * time.Second}
+	client := newSecureHTTPClient(120 * time.Second)
 
 	specs := platformEngineSpecs()
 	total := len(specs) + 1
-	for i, spec := range specs {
+	var doneCount int32
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 5) // up to 5 concurrent verified downloads
+
+	for _, spec := range specs {
+		spec := spec
 		dest := filepath.Join(binDir, spec.bin)
 		if !force {
 			if _, err := os.Stat(dest); err == nil {
+				atomic.AddInt32(&doneCount, 1)
 				continue
 			}
 		}
-		fmt.Fprintf(os.Stderr, "[bastion] [%d/%d] Downloading %s (%s/%s)...\n", i+1, total, spec.name, runtime.GOOS, runtime.GOARCH)
-		url, err := findReleaseAsset(client, spec.repo, spec.match)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[bastion] warning: %s: %v\n", spec.name, err)
-			continue
-		}
-		if err := downloadAndExtractBinary(client, url, binDir, dest, spec.isDirect(), spec.bin, spec.prefix, spec.copyDLLs); err != nil {
-			fmt.Fprintf(os.Stderr, "[bastion] warning: failed to install %s: %v\n", spec.name, err)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			idx := atomic.AddInt32(&doneCount, 1)
+			fmt.Fprintf(os.Stderr, "[bastion] [%d/%d] Downloading %s (%s/%s)...\n", idx, total, spec.name, runtime.GOOS, runtime.GOARCH)
+			asset, err := findReleaseAsset(client, spec.repo, spec.match)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[bastion] warning: %s: %v\n", spec.name, err)
+				return
+			}
+			if err := downloadAndExtractBinary(client, asset, binDir, dest, spec.isDirect(), spec.bin, spec.prefix, spec.copyDLLs); err != nil {
+				fmt.Fprintf(os.Stderr, "[bastion] warning: failed to install %s: %v\n", spec.name, err)
+			}
+		}()
 	}
 
 	if force || !dirExists(rulesRoot) {
-		fmt.Fprintf(os.Stderr, "[bastion] [%d/%d] Downloading official semgrep-rules...\n", total, total)
-		if err := downloadSemgrepRules(client, rulesRoot); err != nil {
-			fmt.Fprintf(os.Stderr, "[bastion] warning: failed to install semgrep-rules: %v\n", err)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			idx := atomic.AddInt32(&doneCount, 1)
+			fmt.Fprintf(os.Stderr, "[bastion] [%d/%d] Downloading official semgrep-rules...\n", idx, total)
+			if err := downloadSemgrepRules(client, rulesRoot); err != nil {
+				fmt.Fprintf(os.Stderr, "[bastion] warning: failed to install semgrep-rules: %v\n", err)
+			}
+		}()
 	}
+	wg.Wait()
 }
 
 func dirExists(p string) bool {
@@ -282,29 +379,119 @@ func dirExists(p string) bool {
 	return err == nil && info.IsDir()
 }
 
-func findReleaseAsset(client *http.Client, repo string, match func(string) bool) (string, error) {
-	req, _ := http.NewRequest("GET", "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+func parseChecksumForAsset(body io.Reader, assetName string) string {
+	sc := bufio.NewScanner(io.LimitReader(body, maxChecksumBytes))
+	targetLower := strings.ToLower(assetName)
+	for sc.Scan() {
+		fields := strings.Fields(strings.TrimSpace(sc.Text()))
+		if len(fields) == 0 {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		if len(hash) != 64 {
+			continue
+		}
+		if _, err := hex.DecodeString(hash); err != nil {
+			continue
+		}
+		if len(fields) == 1 {
+			return hash
+		}
+		fname := strings.TrimPrefix(fields[len(fields)-1], "*")
+		fname = filepath.Base(fname)
+		if strings.ToLower(fname) == targetLower {
+			return hash
+		}
+	}
+	return ""
+}
+
+func fetchChecksumFromURL(client *http.Client, rawURL, assetName string) string {
+	if err := validateDownloadURL(rawURL); err != nil {
+		return ""
+	}
+	req, err := http.NewRequest("GET", rawURL, nil)
+	if err != nil {
+		return ""
+	}
 	req.Header.Set("User-Agent", "bastion-cli")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	return parseChecksumForAsset(resp.Body, assetName)
+}
+
+func findReleaseAsset(client *http.Client, repo string, match func(string) bool) (releaseAsset, error) {
+	apiURL := "https://api.github.com/repos/" + repo + "/releases/latest"
+	if err := validateDownloadURL(apiURL); err != nil {
+		return releaseAsset{}, err
+	}
+	req, err := http.NewRequest("GET", apiURL, nil)
+	if err != nil {
+		return releaseAsset{}, err
+	}
+	req.Header.Set("User-Agent", "bastion-cli")
+	resp, err := client.Do(req)
+	if err != nil {
+		return releaseAsset{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return releaseAsset{}, fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
+	}
 	var rel struct {
 		Assets []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
+			Name   string `json:"name"`
+			URL    string `json:"browser_download_url"`
+			Digest string `json:"digest"` // GitHub native sha256:<hex>
 		} `json:"assets"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return "", err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&rel); err != nil {
+		return releaseAsset{}, err
 	}
+
+	var matched releaseAsset
+	var checksumURLs []string
 	for _, a := range rel.Assets {
-		if match(a.Name) {
-			return a.URL, nil
+		lower := strings.ToLower(a.Name)
+		if strings.Contains(lower, "checksum") || strings.Contains(lower, "sha256") {
+			checksumURLs = append(checksumURLs, a.URL)
+		}
+		if matched.URL == "" && match(a.Name) {
+			if err := validateDownloadURL(a.URL); err != nil {
+				return releaseAsset{}, err
+			}
+			matched = releaseAsset{
+				Name: a.Name,
+				URL:  a.URL,
+			}
+			if strings.HasPrefix(strings.ToLower(a.Digest), "sha256:") {
+				h := strings.ToLower(strings.TrimPrefix(strings.ToLower(a.Digest), "sha256:"))
+				if len(h) == 64 {
+					matched.SHA256 = h
+				}
+			}
 		}
 	}
-	return "", fmt.Errorf("no matching release asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	if matched.URL == "" {
+		return releaseAsset{}, fmt.Errorf("no matching release asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+
+	// Fallback to release checksums.txt / *.sha256 asset if GitHub digest wasn't populated.
+	if matched.SHA256 == "" {
+		for _, cURL := range checksumURLs {
+			if h := fetchChecksumFromURL(client, cURL, matched.Name); h != "" {
+				matched.SHA256 = h
+				break
+			}
+		}
+	}
+	return matched, nil
 }
 
 func matchesBinaryName(entryName, binName, prefix string) bool {
@@ -321,36 +508,114 @@ func matchesBinaryName(entryName, binName, prefix string) bool {
 	return false
 }
 
-func downloadAndExtractBinary(client *http.Client, url, binDir, dest string, direct bool, binName, prefix string, copyDLLs bool) error {
-	resp, err := client.Get(url)
+func verifySHA256(actualHex, expectedHex string) error {
+	if expectedHex == "" {
+		return nil
+	}
+	a := []byte(strings.ToLower(strings.TrimSpace(actualHex)))
+	e := []byte(strings.ToLower(strings.TrimSpace(expectedHex)))
+	if len(a) != len(e) || subtle.ConstantTimeCompare(a, e) != 1 {
+		return fmt.Errorf("SHA-256 checksum mismatch: got %s, expected %s", actualHex, expectedHex)
+	}
+	return nil
+}
+
+// atomicWriteFile writes data from r (capped at limit bytes) into a temp file beside dest,
+// then atomically renames it into place so partial writes never corrupt binaries.
+func atomicWriteFile(dest string, r io.Reader, perm os.FileMode, limit int64) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".bastion-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	limited := io.LimitReader(r, limit+1)
+	n, err := io.Copy(tmp, limited)
+	if err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if n > limit {
+		_ = tmp.Close()
+		return fmt.Errorf("file exceeds safety size limit (%d bytes)", limit)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func downloadAndExtractBinary(client *http.Client, asset releaseAsset, binDir, dest string, direct bool, binName, prefix string, copyDLLs bool) error {
+	if err := validateDownloadURL(asset.URL); err != nil {
+		return err
+	}
+	req, err := http.NewRequest("GET", asset.URL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "bastion-cli")
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-
-	if direct {
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-		if err != nil {
-			return err
-		}
-		defer out.Close()
-		_, err = io.Copy(out, resp.Body)
-		return err
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download failed with HTTP %d", resp.StatusCode)
 	}
 
-	tmp, err := os.CreateTemp("", "bastion-dl-*")
+	// Stream download to temp file while computing SHA-256 and enforcing size cap.
+	tmp, err := os.CreateTemp(binDir, ".bastion-dl-*")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
+
+	hasher := sha256.New()
+	limited := io.LimitReader(resp.Body, maxBinaryBytes+1)
+	n, err := io.Copy(io.MultiWriter(tmp, hasher), limited)
+	if err != nil {
 		_ = tmp.Close()
 		return err
 	}
-	_ = tmp.Close()
+	if n > maxBinaryBytes {
+		_ = tmp.Close()
+		return fmt.Errorf("downloaded artifact exceeds %d byte safety cap", maxBinaryBytes)
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
 
-	if strings.HasSuffix(url, ".zip") {
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if err := verifySHA256(actualHash, asset.SHA256); err != nil {
+		return err
+	}
+
+	if direct {
+		if err := os.Chmod(tmpPath, 0755); err != nil {
+			return err
+		}
+		return os.Rename(tmpPath, dest)
+	}
+
+	if strings.HasSuffix(asset.URL, ".zip") {
 		zr, err := zip.OpenReader(tmpPath)
 		if err != nil {
 			return err
@@ -367,23 +632,21 @@ func downloadAndExtractBinary(client *http.Client, url, binDir, dest string, dir
 				target = dest
 				found = true
 			} else if copyDLLs && strings.HasSuffix(strings.ToLower(base), ".dll") {
-				target = filepath.Join(binDir, base)
+				safeTarget, serr := safeJoin(binDir, base)
+				if serr != nil {
+					return serr
+				}
+				target = safeTarget
 			}
 			if target != "" {
 				rc, err := f.Open()
 				if err != nil {
 					return err
 				}
-				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-				if err != nil {
-					_ = rc.Close()
-					return err
-				}
-				_, cpErr := io.Copy(out, rc)
-				_ = out.Close()
+				wErr := atomicWriteFile(target, rc, 0755, maxBinaryBytes)
 				_ = rc.Close()
-				if cpErr != nil {
-					return cpErr
+				if wErr != nil {
+					return wErr
 				}
 			}
 		}
@@ -393,7 +656,7 @@ func downloadAndExtractBinary(client *http.Client, url, binDir, dest string, dir
 		return nil
 	}
 
-	if strings.HasSuffix(url, ".tar.gz") || strings.HasSuffix(url, ".tgz") {
+	if strings.HasSuffix(asset.URL, ".tar.gz") || strings.HasSuffix(asset.URL, ".tgz") {
 		f, err := os.Open(tmpPath)
 		if err != nil {
 			return err
@@ -414,26 +677,32 @@ func downloadAndExtractBinary(client *http.Client, url, binDir, dest string, dir
 				return err
 			}
 			if hdr.Typeflag == tar.TypeReg && matchesBinaryName(hdr.Name, binName, prefix) {
-				out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-				if err != nil {
-					return err
-				}
-				_, cpErr := io.Copy(out, tr)
-				_ = out.Close()
-				return cpErr
+				return atomicWriteFile(dest, tr, 0755, maxBinaryBytes)
 			}
 		}
 		return fmt.Errorf("%s not found in tar.gz", binName)
 	}
-	return fmt.Errorf("unsupported archive: %s", url)
+	return fmt.Errorf("unsupported archive: %s", asset.URL)
 }
 
 func downloadSemgrepRules(client *http.Client, rulesRoot string) error {
-	resp, err := client.Get("https://github.com/semgrep/semgrep-rules/archive/refs/heads/develop.tar.gz")
+	rulesURL := "https://github.com/semgrep/semgrep-rules/archive/refs/heads/develop.tar.gz"
+	if err := validateDownloadURL(rulesURL); err != nil {
+		return err
+	}
+	req, err := http.NewRequest("GET", rulesURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "bastion-cli")
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("semgrep-rules download failed with HTTP %d", resp.StatusCode)
+	}
 
 	gz, err := gzip.NewReader(resp.Body)
 	if err != nil {
@@ -442,7 +711,7 @@ func downloadSemgrepRules(client *http.Client, rulesRoot string) error {
 	defer gz.Close()
 
 	keep := map[string]bool{
-		"c": true, "cpp": true, "rust": true, "javascript": true, "typescript": true,
+		"c": true, "cpp": true, "rust": true, "go": true, "javascript": true, "typescript": true,
 		"python": true, "java": true, "dockerfile": true, "html": true,
 	}
 	tr := tar.NewReader(gz)
@@ -461,19 +730,18 @@ func downloadSemgrepRules(client *http.Client, rulesRoot string) error {
 		if ext != ".yml" && ext != ".yaml" {
 			continue
 		}
-		// Strip top-level "semgrep-rules-develop/" prefix
+		// Strip top-level "semgrep-rules-develop/" prefix and enforce path-traversal guard
 		parts := strings.SplitN(filepath.ToSlash(hdr.Name), "/", 3)
 		if len(parts) < 3 || !keep[parts[1]] {
 			continue
 		}
-		dest := filepath.Join(rulesRoot, parts[1], filepath.FromSlash(parts[2]))
-		_ = os.MkdirAll(filepath.Dir(dest), 0755)
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+		dest, err := safeJoin(rulesRoot, filepath.ToSlash(filepath.Join(parts[1], parts[2])))
 		if err != nil {
+			continue
+		}
+		if err := atomicWriteFile(dest, tr, 0644, maxRuleFileBytes); err != nil {
 			return err
 		}
-		_, _ = io.Copy(out, tr)
-		_ = out.Close()
 	}
 	return nil
 }

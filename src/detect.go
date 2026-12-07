@@ -128,6 +128,7 @@ func detectStack(root string) StackInfo {
 			info.Languages["YAML"]++
 		case ".html", ".htm":
 			info.Languages["HTML"]++
+			info.HasHTML = true
 		}
 		return nil
 	})

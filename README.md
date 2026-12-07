@@ -68,9 +68,13 @@ cd bastion/src && go build -ldflags="-s -w" -o ../bastion .
 
 ## Usage
 
-### Fast Daily Scan
+### Fast Daily Scan & Live Watch Mode
 ```bash
-bastion .                                     # Colorized CLI dashboard
+bastion .                                     # Smart auto-config (Vite/Python/C++/URLs) + colorized CLI dashboard
+bastion . --watch                             # Live dev watch mode: targeted rescans + .bastion.yml hot-reload
+bastion watch .                               # Shorthand for `bastion . --watch`
+bastion . --init                              # Interactive setup/sync wizard for .bastion.yml
+bastion . --yes                               # Auto-accept newly detected configs into .bastion.yml without prompts
 bastion . --format html --out report.html     # Interactive dark-mode HTML report
 bastion . --format json --out report.json     # Machine-readable JSON
 bastion . --offline --fail-on high            # 100% offline CI quality gate
