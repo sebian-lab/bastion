@@ -158,15 +158,47 @@ ignore_rules:
   - lint/style/useTemplate
 ```
 
-## AI Agent Skill
+## AI Agent Skills
 
-Reduce AI coding mistakes automatically — install the Bastion skill for Antigravity, Claude Code, Cursor, or Codex:
+Bastion ships with two reusable skills under [`.agents/skills/`](.agents/skills):
 
+| Skill | File | Purpose |
+|---|---|---|
+| **`bastion`** | [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md) | Run `bastion . -agent --offline`, triage grouped findings, auto-fix safe lint issues, and verify changes |
+| **`bastion-hygiene`** | [`.agents/skills/bastion-hygiene/SKILL.md`](.agents/skills/bastion-hygiene/SKILL.md) | Fix god-files, bloat, crowding, deep nesting, vague/mixed naming, and scaffold `.ls-lint.yml` (includes starter template) |
+
+### How to Add Them
+
+**Option 1 — One-command install (`skills` CLI):**
 ```bash
 npx skills add sebian-lab/bastion
 ```
 
-Defined in [`.agents/skills/bastion/SKILL.md`](.agents/skills/bastion/SKILL.md), it lets agents run `bastion . --format json` after edits to catch and fix security vulnerabilities, leaked secrets, and lint/type mistakes before finishing.
+**Option 2 — Manual global install (all projects):**
+- **Windows (PowerShell — Antigravity / Codex / `.agents/skills`):**
+  ```powershell
+  git clone --depth 1 https://github.com/sebian-lab/bastion "$env:TEMP\bastion-skills"
+  New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
+  Copy-Item -Recurse -Force "$env:TEMP\bastion-skills\.agents\skills\*" "$HOME\.agents\skills\"
+  Remove-Item -Recurse -Force "$env:TEMP\bastion-skills"
+  ```
+- **macOS / Linux (Antigravity / Codex / `.agents/skills`):**
+  ```bash
+  git clone --depth 1 https://github.com/sebian-lab/bastion /tmp/bastion-skills
+  mkdir -p ~/.agents/skills
+  cp -r /tmp/bastion-skills/.agents/skills/* ~/.agents/skills/
+  rm -rf /tmp/bastion-skills
+  ```
+- **Claude Code / Cursor:** Copy the same `bastion` and `bastion-hygiene` folders into `~/.claude/skills/` or `~/.cursor/skills/` (or add them per-repo under `.claude/skills/`).
+
+**Option 3 — Per-project install (team-shared):**
+Copy `.agents/skills/bastion` and `.agents/skills/bastion-hygiene` into your target repository's `.agents/skills/` folder and commit them.
+
+**Verify:**
+```bash
+bastion --list-engines
+bastion . -agent --offline
+```
 
 ---
 

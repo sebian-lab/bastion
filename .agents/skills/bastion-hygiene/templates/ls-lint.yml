@@ -1,0 +1,28 @@
+ls:
+  .dir: regex:^[a-z0-9._-]+$
+  .py: snake_case
+  .go: snake_case
+  .rs: snake_case
+  .java: PascalCase
+  .tsx: PascalCase | kebab-case
+  .jsx: PascalCase | kebab-case
+  .ts: camelCase | kebab-case | snake_case
+  .js: camelCase | kebab-case | snake_case
+  .mjs: kebab-case | snake_case | camelCase
+
+ignore:
+  - .git
+  - .github
+  - .bastion
+  - node_modules
+  - dist
+  - build
+  - out
+  - target
+  - vendor
+  - .venv
+  - venv
+  - __pycache__
+  - .next
+  - .wrangler
+  - coverage
