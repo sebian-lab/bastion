@@ -40,7 +40,7 @@ func jsBasePkg(spec string) string {
 	return strings.ToLower(parts[0])
 }
 
-func buildImportIndex(root string) importIndex {
+func buildImportIndex(root string, ig *ignoreMatcher) importIndex {
 	idx := importIndex{
 		jsImports:   make(map[string]bool),
 		pyImports:   make(map[string]bool),
@@ -49,18 +49,11 @@ func buildImportIndex(root string) importIndex {
 		npmDevDeps:  make(map[string]bool),
 	}
 
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	_ = walkCleanFiles(root, ig, func(path string, rel string, d fs.DirEntry) error {
+		if isGeneratedOrMinified(rel) && !isLockfile(rel) {
 			return nil
 		}
 		name := d.Name()
-		if d.IsDir() {
-			if path != root && ignoredDirs[name] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
 		lower := strings.ToLower(name)
 		if lower == "package.json" {
 			if data, err := os.ReadFile(path); err == nil {
@@ -89,6 +82,7 @@ func buildImportIndex(root string) importIndex {
 			}
 			defer f.Close()
 			sc := bufio.NewScanner(f)
+			sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 			for sc.Scan() {
 				for _, m := range reJSImport.FindAllStringSubmatch(sc.Text(), -1) {
 					for _, g := range m[1:] {
@@ -133,7 +127,7 @@ func buildImportIndex(root string) importIndex {
 
 // annotateReachability tags VULNERABILITY findings as REACHABLE, DEV_ONLY, or LIKELY_UNUSED
 // based on actual source imports and package manifests.
-func annotateReachability(root string, stack StackInfo, findings []Finding) []Finding {
+func annotateReachability(root string, stack StackInfo, ig *ignoreMatcher, findings []Finding) []Finding {
 	hasVulns := false
 	for _, f := range findings {
 		if f.Category == "VULNERABILITY" {
@@ -145,7 +139,7 @@ func annotateReachability(root string, stack StackInfo, findings []Finding) []Fi
 		return findings
 	}
 
-	idx := buildImportIndex(root)
+	idx := buildImportIndex(root, ig)
 	for i := range findings {
 		f := &findings[i]
 		if f.Category != "VULNERABILITY" || f.Reachability != "" {

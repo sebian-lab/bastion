@@ -18,6 +18,8 @@ type ProjectConfig struct {
 	Compiler     bool
 	CppCompileDB string
 	AutoUpdate   *bool
+	Hygiene      *bool
+	LsLint       *bool
 	Exclude      []string
 	IgnoreRules  []string
 }
@@ -27,6 +29,20 @@ func (c ProjectConfig) AutoUpdateEnabled() bool {
 		return true
 	}
 	return *c.AutoUpdate
+}
+
+func (c ProjectConfig) HygieneEnabled() bool {
+	if c.Hygiene == nil {
+		return true
+	}
+	return *c.Hygiene
+}
+
+func (c ProjectConfig) LsLintEnabled() bool {
+	if c.LsLint == nil {
+		return true
+	}
+	return *c.LsLint
 }
 
 func (c ProjectConfig) DastURLs() []string {
@@ -117,6 +133,12 @@ func loadProjectConfig(root string) ProjectConfig {
 		case "auto_update":
 			b := strings.EqualFold(val, "true")
 			cfg.AutoUpdate = &b
+		case "hygiene":
+			b := strings.EqualFold(val, "true")
+			cfg.Hygiene = &b
+		case "ls_lint":
+			b := strings.EqualFold(val, "true")
+			cfg.LsLint = &b
 		}
 	}
 	return cfg

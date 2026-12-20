@@ -30,6 +30,7 @@ $targets = @(
   @{ Name="scc";         Repo="boyter/scc";              Pattern="scc_Windows_x86_64\.zip$";             Direct=$false; Filter="scc.exe";         CopyDlls=$false },
   @{ Name="nuclei";      Repo="projectdiscovery/nuclei"; Pattern="nuclei_.*_windows_amd64\.zip$";        Direct=$false; Filter="nuclei.exe";      CopyDlls=$false },
   @{ Name="katana";      Repo="projectdiscovery/katana"; Pattern="katana_.*_windows_amd64\.zip$";        Direct=$false; Filter="katana.exe";      CopyDlls=$false },
+  @{ Name="ls-lint";     Repo="loeffel-io/ls-lint";      Pattern="^ls-lint-windows-amd64\.exe$";         Direct=$true;  Filter="ls-lint.exe";     CopyDlls=$false },
   @{ Name="opengrep";    Repo="opengrep/opengrep";       Pattern="opengrep_windows_x86\.zip$";           Direct=$false; Filter="*.exe";           CopyDlls=$true }
 )
 

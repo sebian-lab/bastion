@@ -17,6 +17,242 @@ func formatJSON(rep Report) (string, error) {
 	return string(b) + "\n", nil
 }
 
+func formatCompactJSON(rep Report) (string, error) {
+	b, err := json.Marshal(rep)
+	if err != nil {
+		return "", err
+	}
+	return string(b) + "\n", nil
+}
+
+func isAutoFixableFinding(f Finding) bool {
+	if f.Engine == "ruff" && f.Suggestion != "" {
+		return true
+	}
+	if f.Engine == "biome" && strings.Contains(strings.ToLower(f.Suggestion), "safe fix") {
+		return true
+	}
+	if f.Engine == "oxlint" && f.Suggestion != "" && (strings.Contains(f.RuleID, "no-const") || strings.Contains(f.RuleID, "no-array-sort")) {
+		return true
+	}
+	return false
+}
+
+// buildAgentSummary groups repeated findings by (file, engine, rule_id) and produces
+// a prioritized, token-efficient fix plan tailored for AI coding agents.
+func buildAgentSummary(rep Report) *AgentSummary {
+	type grpKey struct {
+		file, engine, rule string
+	}
+	groups := make(map[grpKey]*AgentIssue)
+	var order []grpKey
+	autoFixable := 0
+	var hasSecret, hasCrit, hasHigh, hasArch, hasNaming bool
+
+	for _, f := range rep.Findings {
+		if isAutoFixableFinding(f) {
+			autoFixable++
+		}
+		if f.Category == "SECRET" {
+			hasSecret = true
+		}
+		if f.Severity == "CRITICAL" {
+			hasCrit = true
+		}
+		if f.Severity == "HIGH" {
+			hasHigh = true
+		}
+		if f.Category == "ARCHITECTURE" {
+			hasArch = true
+			if f.Engine == "ls-lint" || f.RuleID == "arch/mixed-naming" || f.RuleID == "arch/vague-filename" {
+				hasNaming = true
+			}
+		}
+
+		k := grpKey{file: f.File, engine: f.Engine, rule: f.RuleID}
+		if k.file == "" {
+			k.file = "(project)"
+		}
+		g, ok := groups[k]
+		if !ok {
+			g = &AgentIssue{
+				Severity:   f.Severity,
+				Category:   f.Category,
+				File:       k.file,
+				Engine:     f.Engine,
+				RuleID:     f.RuleID,
+				Message:    f.Message,
+				Suggestion: f.Suggestion,
+				CWE:        f.CWE,
+				Dataflow:   f.Dataflow,
+			}
+			groups[k] = g
+			order = append(order, k)
+		}
+		g.Count++
+		if sevRank(f.Severity) > sevRank(g.Severity) {
+			g.Severity = f.Severity
+		}
+		if f.Line > 0 && len(g.Lines) < 12 {
+			dup := false
+			for _, ln := range g.Lines {
+				if ln == f.Line {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				g.Lines = append(g.Lines, f.Line)
+			}
+		}
+	}
+
+	issues := make([]AgentIssue, 0, len(order))
+	for _, k := range order {
+		g := groups[k]
+		sort.Ints(g.Lines)
+		issues = append(issues, *g)
+	}
+	sort.Slice(issues, func(i, j int) bool {
+		ri, rj := sevRank(issues[i].Severity), sevRank(issues[j].Severity)
+		if ri != rj {
+			return ri > rj
+		}
+		if issues[i].Category != issues[j].Category {
+			if issues[i].Category == "SECRET" {
+				return true
+			}
+			if issues[j].Category == "SECRET" {
+				return false
+			}
+		}
+		if issues[i].Count != issues[j].Count {
+			return issues[i].Count > issues[j].Count
+		}
+		if issues[i].File != issues[j].File {
+			return issues[i].File < issues[j].File
+		}
+		return issues[i].RuleID < issues[j].RuleID
+	})
+
+	var steps []string
+	if hasSecret {
+		steps = append(steps, "Rotate/remove detected secrets immediately and move them to env vars or a secret manager.")
+	}
+	if hasCrit || hasHigh {
+		steps = append(steps, "Fix CRITICAL and HIGH findings first (security, bugs, or god-files).")
+	}
+	if autoFixable > 0 {
+		steps = append(steps, fmt.Sprintf("Run `bastion . --fix` to auto-fix ~%d deterministic lint issue(s).", autoFixable))
+	}
+	if hasArch {
+		steps = append(steps, "Refactor flagged ARCHITECTURE bloat (split oversized modules, flatten deep folders, move large assets).")
+	}
+	if hasNaming {
+		steps = append(steps, "Standardize inconsistent/vague filenames (optionally commit a `.ls-lint.yml`).")
+	}
+
+	return &AgentSummary{
+		AutoFixable: autoFixable,
+		NextSteps:   steps,
+		Issues:      issues,
+	}
+}
+
+// formatAgent renders a concise, zero-ANSI, grouped digest designed for AI coding agents.
+func formatAgent(rep Report) string {
+	agent := rep.Agent
+	if agent == nil {
+		agent = buildAgentSummary(rep)
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("BASTION_AGENT v%s | grade=%s score=%d/100 | files=%d loc=%d dup=%.1f%% | time=%dms\n",
+		rep.Version, rep.Summary.Grade, rep.Summary.Score, rep.Stack.TotalFiles, rep.Health.LinesOfCode, rep.Health.DuplicationPct, rep.DurationMs))
+	b.WriteString(fmt.Sprintf("target=%s | mode=%s | findings=%d (grouped=%d, dedup=%d)\n",
+		rep.Target, rep.Mode, rep.Summary.TotalFindings, len(agent.Issues), rep.Summary.Deduplicated))
+	b.WriteString(fmt.Sprintf("severity: CRIT=%d HIGH=%d MED=%d LOW=%d INFO=%d\n",
+		rep.Summary.BySeverity["CRITICAL"], rep.Summary.BySeverity["HIGH"], rep.Summary.BySeverity["MEDIUM"], rep.Summary.BySeverity["LOW"], rep.Summary.BySeverity["INFO"]))
+
+	var catParts []string
+	for _, cat := range []string{"SECURITY", "DAST", "SECRET", "VULNERABILITY", "BUG", "PERFORMANCE", "BEST_PRACTICE", "ARCHITECTURE"} {
+		if n := rep.Summary.ByCategory[cat]; n > 0 {
+			catParts = append(catParts, fmt.Sprintf("%s=%d", cat, n))
+		}
+	}
+	if len(catParts) > 0 {
+		b.WriteString("category: " + strings.Join(catParts, " ") + "\n")
+	}
+
+	var engOK, engSkip, engErr []string
+	for _, e := range rep.Engines {
+		switch e.Status {
+		case "ok":
+			engOK = append(engOK, fmt.Sprintf("%s(%d)", e.Name, e.Findings))
+		case "skipped":
+			engSkip = append(engSkip, e.Name)
+		case "error":
+			msg := e.Name
+			if e.Note != "" {
+				msg += ":" + e.Note
+			}
+			engErr = append(engErr, msg)
+		}
+	}
+	b.WriteString("engines: ok=[" + strings.Join(engOK, ",") + "]")
+	if len(engSkip) > 0 {
+		b.WriteString(" skip=[" + strings.Join(engSkip, ",") + "]")
+	}
+	if len(engErr) > 0 {
+		b.WriteString(" err=[" + strings.Join(engErr, ",") + "]")
+	}
+	b.WriteString("\n")
+
+	if len(agent.Issues) == 0 {
+		b.WriteString("status: CLEAN (no issues found)\n")
+		return b.String()
+	}
+
+	if len(agent.NextSteps) > 0 {
+		b.WriteString("\nNEXT_STEPS:\n")
+		for i, s := range agent.NextSteps {
+			b.WriteString(fmt.Sprintf("  %d. %s\n", i+1, s))
+		}
+	}
+
+	b.WriteString("\nISSUES (grouped by file+rule, highest priority first):\n")
+	for _, it := range agent.Issues {
+		loc := it.File
+		if len(it.Lines) > 0 {
+			ls := make([]string, len(it.Lines))
+			for i, ln := range it.Lines {
+				ls[i] = fmt.Sprintf("%d", ln)
+			}
+			suffix := ""
+			if it.Count > len(it.Lines) {
+				suffix = ",+" + fmt.Sprintf("%d", it.Count-len(it.Lines))
+			}
+			loc += ":" + strings.Join(ls, ",") + suffix
+		}
+		meta := ""
+		if it.CWE != "" {
+			meta += " [" + it.CWE + "]"
+		}
+		countTag := ""
+		if it.Count > 1 {
+			countTag = fmt.Sprintf(" x%d", it.Count)
+		}
+		b.WriteString(fmt.Sprintf("- [%s|%s]%s %s | %s (%s)%s\n  msg: %s\n",
+			it.Severity, it.Category, countTag, loc, it.RuleID, it.Engine, meta, it.Message))
+		if it.Dataflow != "" {
+			b.WriteString("  flow: " + it.Dataflow + "\n")
+		}
+		if it.Suggestion != "" {
+			b.WriteString("  fix: " + it.Suggestion + "\n")
+		}
+	}
+	return b.String()
+}
+
 func formatCLI(rep Report, noColor bool) string {
 	c := func(code, s string) string {
 		if noColor {
@@ -28,7 +264,7 @@ func formatCLI(rep Report, noColor bool) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	b.WriteString(c("1;36", "╔══════════════════════════════════════════════════════════════════════╗\n"))
-	b.WriteString(c("1;36", "║  BASTION v3.0 — Portable SAST, DAST, SCA & Code Health Suite       ║\n"))
+	b.WriteString(c("1;36", fmt.Sprintf("║  BASTION v%-5s — Portable SAST, DAST, SCA & Code Health Suite     ║\n", rep.Version)))
 	b.WriteString(c("1;36", "╚══════════════════════════════════════════════════════════════════════╝\n"))
 
 	gradeColor := "1;32"
@@ -79,7 +315,7 @@ func formatCLI(rep Report, noColor bool) string {
 		c("90", fmt.Sprintf("INFO:%d", rep.Summary.BySeverity["INFO"])),
 	))
 
-	catOrder := []string{"SECURITY", "DAST", "SECRET", "VULNERABILITY", "BUG", "PERFORMANCE", "BEST_PRACTICE"}
+	catOrder := []string{"SECURITY", "DAST", "SECRET", "VULNERABILITY", "BUG", "PERFORMANCE", "BEST_PRACTICE", "ARCHITECTURE"}
 	var catParts []string
 	for _, cat := range catOrder {
 		if n := rep.Summary.ByCategory[cat]; n > 0 {
@@ -176,7 +412,7 @@ func formatCLI(rep Report, noColor bool) string {
 
 func formatMarkdown(rep Report) string {
 	var b strings.Builder
-	b.WriteString("# BASTION v3.0 Security & Quality Report\n\n")
+	b.WriteString(fmt.Sprintf("# BASTION v%s Security & Quality Report\n\n", rep.Version))
 	b.WriteString(fmt.Sprintf("- **Target**: `%s` (Mode: `%s`)\n", rep.Target, rep.Mode))
 	b.WriteString(fmt.Sprintf("- **Quality Grade**: **%s** (%d/100)\n", rep.Summary.Grade, rep.Summary.Score))
 	b.WriteString(fmt.Sprintf("- **Total Findings**: %d (CRITICAL: %d, HIGH: %d, MEDIUM: %d, LOW: %d, INFO: %d)\n",
@@ -309,7 +545,7 @@ func formatHTML(rep Report) string {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BASTION v3.0 Report — ` + html.EscapeString(rep.Target) + `</title>
+<title>BASTION v` + html.EscapeString(rep.Version) + ` Report — ` + html.EscapeString(rep.Target) + `</title>
 <style>
   :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --crit:#f85149; --high:#ff7b72; --med:#d29922; --low:#58a6ff; --info:#8b949e; --ok:#3fb950; }
   * { box-sizing:border-box; }
@@ -350,7 +586,7 @@ func formatHTML(rep Report) string {
 <div class="wrap">
   <div class="header">
     <div>
-      <div class="title">BASTION v3.0 — Security &amp; Quality Dashboard</div>
+      <div class="title">BASTION v` + html.EscapeString(rep.Version) + ` — Security &amp; Quality Dashboard</div>
       <div class="sub" id="meta"></div>
     </div>
     <div class="grade" id="grade"></div>
@@ -363,7 +599,7 @@ func formatHTML(rep Report) string {
   <div class="controls">
     <input id="q" placeholder="Filter by file, rule, message, CWE, reachability...">
     <select id="sev"><option value="">All Severities</option><option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option><option>INFO</option></select>
-    <select id="cat"><option value="">All Categories</option><option>SECURITY</option><option>DAST</option><option>SECRET</option><option>VULNERABILITY</option><option>BUG</option><option>PERFORMANCE</option><option>BEST_PRACTICE</option></select>
+    <select id="cat"><option value="">All Categories</option><option>SECURITY</option><option>DAST</option><option>SECRET</option><option>VULNERABILITY</option><option>BUG</option><option>PERFORMANCE</option><option>BEST_PRACTICE</option><option>ARCHITECTURE</option></select>
     <select id="eng"><option value="">All Engines</option></select>
   </div>
   <table>

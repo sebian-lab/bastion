@@ -781,25 +781,51 @@ func runTrivyK8s(binDir string) EngineResult {
 }
 
 // 13. DETERMINISTIC AUTO-FIX (--fix) — runs JS/TS and Python fixers in parallel
-func runAutoFix(binDir, target string, stack StackInfo) []string {
+func runAutoFix(binDir, target string, stack StackInfo, ig *ignoreMatcher) []string {
 	var applied []string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
-	// JS/TS/CSS: run biome then oxlint sequentially so they don't race on the same file
+	// JS/TS/CSS: run biome then oxlint on clean non-generated files so ignored/generated files aren't touched
 	if stack.HasJS || stack.HasCSS {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			files := collectLintableFiles(target, ig, biomeExts)
+			if len(files) == 0 {
+				return
+			}
 			if exe := filepath.Join(binDir, exeName("biome")); fileExists(exe) {
-				_, _, _ = runCmd(exe, []string{"check", "--write", "."}, target)
+				const batchSize = 150
+				for i := 0; i < len(files); i += batchSize {
+					end := i + batchSize
+					if end > len(files) {
+						end = len(files)
+					}
+					args := append([]string{"check", "--write", "--files-ignore-unknown=true"}, files[i:end]...)
+					_, _, _ = runCmdTimeout(exe, args, target, fastEngineTimeout)
+				}
 				mu.Lock()
 				applied = append(applied, "biome")
 				mu.Unlock()
 			}
 			if stack.HasJS {
 				if exe := filepath.Join(binDir, exeName("oxlint")); fileExists(exe) {
-					_, _, _ = runCmd(exe, []string{"--fix", "."}, target)
+					args := []string{"--fix"}
+					if ig != nil && ig.useGitignore {
+						giPath := filepath.Join(target, ".gitignore")
+						if fileExists(giPath) {
+							args = append(args, "--ignore-path", giPath)
+						}
+					}
+					for _, d := range ig.skipDirNames() {
+						args = append(args, "--ignore-pattern", d+"/**")
+					}
+					for _, pat := range []string{"**/*.d.ts", "**/*.min.js", "**/*.bundle.js"} {
+						args = append(args, "--ignore-pattern", pat)
+					}
+					args = append(args, ".")
+					_, _, _ = runCmdTimeout(exe, args, target, fastEngineTimeout)
 					mu.Lock()
 					applied = append(applied, "oxlint")
 					mu.Unlock()
@@ -812,7 +838,7 @@ func runAutoFix(binDir, target string, stack StackInfo) []string {
 		go func() {
 			defer wg.Done()
 			if exe := filepath.Join(binDir, exeName("ruff")); fileExists(exe) {
-				_, _, _ = runCmd(exe, []string{"check", "--fix", target}, "")
+				_, _, _ = runCmdTimeout(exe, []string{"check", "--fix", target}, "", fastEngineTimeout)
 				mu.Lock()
 				applied = append(applied, "ruff")
 				mu.Unlock()

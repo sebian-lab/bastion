@@ -309,14 +309,27 @@ func platformEngineSpecs() []engineSpec {
 				return strings.HasPrefix(n, "katana_") && strings.HasSuffix(n, "_"+osTag+"_"+arch+".zip")
 			},
 		},
+		{
+			name: "ls-lint", repo: "loeffel-io/ls-lint", bin: exeName("ls-lint"),
+			isDirect: func() bool { return true },
+			match: func(n string) bool {
+				want := "ls-lint-" + goos + "-" + arch
+				if isWin {
+					want += ".exe"
+				}
+				return n == want
+			},
+		},
 	}
 }
 
 func ensureCoreEngines(binDir, rulesRoot string, force bool) {
 	if !force {
 		if _, err := os.Stat(filepath.Join(binDir, exeName("ruff"))); err == nil {
-			if _, err2 := os.Stat(rulesRoot); err2 == nil {
-				return
+			if _, err2 := os.Stat(filepath.Join(binDir, exeName("ls-lint"))); err2 == nil {
+				if _, err3 := os.Stat(rulesRoot); err3 == nil {
+					return
+				}
 			}
 		}
 	}

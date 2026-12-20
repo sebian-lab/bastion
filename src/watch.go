@@ -18,28 +18,14 @@ type fileStamp struct {
 }
 
 // snapshotWorkspace records file timestamps/sizes for fast polling without external dependencies.
-func snapshotWorkspace(root string) map[string]fileStamp {
+func snapshotWorkspace(root string, ig *ignoreMatcher) map[string]fileStamp {
 	snap := make(map[string]fileStamp, 256)
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		name := d.Name()
-		if d.IsDir() {
-			if path != root && (ignoredDirs[name] || strings.EqualFold(name, ".bastion")) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+	_ = walkCleanFiles(root, ig, func(path string, rel string, d fs.DirEntry) error {
 		info, ierr := d.Info()
 		if ierr != nil {
 			return nil
 		}
-		rel, rerr := filepath.Rel(root, path)
-		if rerr != nil {
-			return nil
-		}
-		snap[filepath.ToSlash(rel)] = fileStamp{
+		snap[rel] = fileStamp{
 			Size:    info.Size(),
 			ModTime: info.ModTime().UnixNano(),
 		}
@@ -100,10 +86,14 @@ func enginesForChangedFiles(changed []string) map[string]bool {
 			subset["osv-scanner"] = true
 			subset["opengrep"] = true
 			subset["gitleaks"] = true
+		subset["hygiene"] = true
+		subset["ls-lint"] = true
 			continue
 		}
 
 		subset["gitleaks"] = true
+		subset["hygiene"] = true
+		subset["ls-lint"] = true
 		switch ext {
 		case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
 			subset["biome"] = true
@@ -156,7 +146,8 @@ func runWatchLoop(opts ScanOptions, interval time.Duration) {
 	cachedHealth = health
 	emitReport(rep, opts)
 
-	prevSnap := snapshotWorkspace(opts.TargetAbs)
+	ig := newIgnoreMatcher(opts.TargetAbs, opts.ProjCfg, opts.UseGitignore)
+	prevSnap := snapshotWorkspace(opts.TargetAbs, ig)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -166,7 +157,7 @@ func runWatchLoop(opts ScanOptions, interval time.Duration) {
 			fmt.Fprintln(os.Stderr, "\nBASTION watch stopped.")
 			return
 		case <-ticker.C:
-			currSnap := snapshotWorkspace(opts.TargetAbs)
+			currSnap := snapshotWorkspace(opts.TargetAbs, ig)
 			changed := diffSnapshots(prevSnap, currSnap)
 			if len(changed) == 0 {
 				continue
@@ -174,7 +165,7 @@ func runWatchLoop(opts ScanOptions, interval time.Duration) {
 
 			// Brief debounce so multi-file saves settle into one scan pass.
 			time.Sleep(250 * time.Millisecond)
-			currSnap = snapshotWorkspace(opts.TargetAbs)
+			currSnap = snapshotWorkspace(opts.TargetAbs, ig)
 			changed = diffSnapshots(prevSnap, currSnap)
 			prevSnap = currSnap
 			if len(changed) == 0 {
@@ -195,6 +186,7 @@ func runWatchLoop(opts ScanOptions, interval time.Duration) {
 			if bastionEdited {
 				opts.ProjCfg = loadProjectConfig(opts.TargetAbs)
 				applyProjectConfigToOptions(&opts)
+				ig = newIgnoreMatcher(opts.TargetAbs, opts.ProjCfg, opts.UseGitignore)
 				fmt.Fprintf(os.Stderr, "\n[%s] Reloaded %s\n", time.Now().Format("15:04:05"), filepath.Base(opts.ProjCfg.Path))
 			}
 
@@ -207,9 +199,10 @@ func runWatchLoop(opts ScanOptions, interval time.Duration) {
 				})
 				opts.ProjCfg = updatedCfg
 				applyProjectConfigToOptions(&opts)
+				ig = newIgnoreMatcher(opts.TargetAbs, opts.ProjCfg, opts.UseGitignore)
 				if len(cfgChanges) > 0 {
 					// Refresh snapshot so our own .bastion.yml write doesn't trigger a redundant loop.
-					prevSnap = snapshotWorkspace(opts.TargetAbs)
+					prevSnap = snapshotWorkspace(opts.TargetAbs, ig)
 				}
 			}
 

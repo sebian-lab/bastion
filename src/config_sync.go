@@ -67,14 +67,14 @@ func loadSyncState(root string) SyncState {
 
 func saveSyncState(root string, st SyncState) error {
 	dir := bastionStateDir(root)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(syncStatePath(root), append(data, '\n'), 0644)
+	return os.WriteFile(syncStatePath(root), append(data, '\n'), 0600)
 }
 
 func sliceContainsFold(list []string, item string) bool {
