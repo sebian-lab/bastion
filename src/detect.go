@@ -7,49 +7,14 @@ import (
 	"strings"
 )
 
-var ignoredDirs = map[string]bool{
-	".git":          true,
-	"node_modules":  true,
-	"dist":          true,
-	"build":         true,
-	"target":        true,
-	".venv":         true,
-	"venv":          true,
-	"__pycache__":   true,
-	".next":         true,
-	".nuxt":         true,
-	".svelte-kit":   true,
-	".cache":        true,
-	"vendor":        true,
-	".idea":         true,
-	".vscode":       true,
-	"coverage":      true,
-	".tox":          true,
-	".mypy_cache":   true,
-	".ruff_cache":   true,
-	".pytest_cache": true,
-	"bin":           true,
-	"obj":           true,
-}
-
-func detectStack(root string) StackInfo {
+func detectStack(root string, ig *ignoreMatcher) StackInfo {
 	info := StackInfo{
 		Languages: make(map[string]int),
 	}
 	fwSet := make(map[string]bool)
 
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
+	_ = walkCleanFiles(root, ig, func(_ string, _ string, d fs.DirEntry) error {
 		name := d.Name()
-		if d.IsDir() {
-			if path != root && ignoredDirs[name] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
 		info.TotalFiles++
 		lower := strings.ToLower(name)
 		ext := strings.ToLower(filepath.Ext(name))

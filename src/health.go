@@ -3,7 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io/fs"
@@ -21,7 +21,7 @@ var dupExts = map[string]bool{
 }
 
 // computeDuplication implements a SonarQube-style sliding-window copy-paste detector (window = 6 normalized lines).
-func computeDuplication(root string) (dupPct float64, dupLines int, dupBlocks int) {
+func computeDuplication(root string, ig *ignoreMatcher) (dupPct float64, dupLines int, dupBlocks int) {
 	const windowSize = 6
 
 	type fileLines struct {
@@ -31,14 +31,8 @@ func computeDuplication(root string) (dupPct float64, dupLines int, dupBlocks in
 	var allFiles []fileLines
 	totalCodeLines := 0
 
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if path != root && ignoredDirs[d.Name()] {
-				return filepath.SkipDir
-			}
+	_ = walkCleanFiles(root, ig, func(path string, rel string, d fs.DirEntry) error {
+		if isGeneratedOrMinified(rel) {
 			return nil
 		}
 		if !dupExts[strings.ToLower(filepath.Ext(d.Name()))] {
@@ -52,6 +46,7 @@ func computeDuplication(root string) (dupPct float64, dupLines int, dupBlocks in
 
 		var norm []string
 		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 		for sc.Scan() {
 			s := strings.TrimSpace(sc.Text())
 			// Ignore blank lines, single braces, and pure comment lines
@@ -79,7 +74,7 @@ func computeDuplication(root string) (dupPct float64, dupLines int, dupBlocks in
 	for fi, fl := range allFiles {
 		for i := 0; i <= len(fl.lines)-windowSize; i++ {
 			chunk := strings.Join(fl.lines[i:i+windowSize], "\n")
-			sum := sha1.Sum([]byte(chunk))
+			sum := sha256.Sum256([]byte(chunk))
 			key := hex.EncodeToString(sum[:8])
 			buckets[key] = append(buckets[key], loc{fileIdx: fi, start: i})
 		}
@@ -111,14 +106,14 @@ func computeDuplication(root string) (dupPct float64, dupLines int, dupBlocks in
 
 // runSCC collects LOC, total lines, and cyclomatic complexity across 200+ languages via boyter/scc,
 // running the built-in copy-paste duplication detector in parallel.
-func runSCC(binDir, target string) HealthMetrics {
+func runSCC(binDir, target string, ig *ignoreMatcher) HealthMetrics {
 	hm := HealthMetrics{}
 	var wg sync.WaitGroup
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		hm.DuplicationPct, hm.DuplicatedLines, hm.DuplicatedBlocks = computeDuplication(target)
+		hm.DuplicationPct, hm.DuplicatedLines, hm.DuplicatedBlocks = computeDuplication(target, ig)
 	}()
 
 	exe := filepath.Join(binDir, exeName("scc"))
@@ -126,7 +121,12 @@ func runSCC(binDir, target string) HealthMetrics {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			stdout, _, err := runCmd(exe, []string{"--format", "json", "--no-cocomo", target}, "")
+			args := []string{"--format", "json", "--no-cocomo", "--exclude-dir", strings.Join(ig.skipDirNames(), ","), "--not-match", `(\.d\.ts|\.min\.(js|css)|\.bundle\.js|\.map)$`}
+			if ig != nil && !ig.useGitignore {
+				args = append(args, "--no-gitignore")
+			}
+			args = append(args, target)
+			stdout, _, err := runCmdTimeout(exe, args, "", fastEngineTimeout)
 			if err != nil && len(stdout) == 0 {
 				return
 			}

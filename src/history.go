@@ -11,21 +11,26 @@ import (
 	"strings"
 )
 
-func computeFingerprint(root string, f Finding) string {
+func computeFingerprint(root string, f Finding, lineCache map[string][]string) string {
 	lineContent := ""
 	if f.File != "" && f.Line > 0 {
-		full := filepath.Join(root, filepath.FromSlash(f.File))
-		if file, err := os.Open(full); err == nil {
-			defer file.Close()
-			sc := bufio.NewScanner(file)
-			ln := 0
-			for sc.Scan() {
-				ln++
-				if ln == f.Line {
-					lineContent = strings.TrimSpace(sc.Text())
-					break
+		lines, ok := lineCache[f.File]
+		if !ok {
+			full := filepath.Join(root, filepath.FromSlash(f.File))
+			if file, err := os.Open(full); err == nil {
+				sc := bufio.NewScanner(file)
+				sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+				for sc.Scan() {
+					lines = append(lines, sc.Text())
 				}
+				_ = file.Close()
 			}
+			if lineCache != nil {
+				lineCache[f.File] = lines
+			}
+		}
+		if f.Line-1 < len(lines) {
+			lineContent = strings.TrimSpace(lines[f.Line-1])
 		}
 	}
 	raw := fmt.Sprintf("%s|%s|%s|%s", strings.ToLower(f.File), f.RuleID, f.Category, lineContent)
@@ -34,8 +39,9 @@ func computeFingerprint(root string, f Finding) string {
 }
 
 func attachFingerprints(root string, findings []Finding) []Finding {
+	cache := make(map[string][]string)
 	for i := range findings {
-		findings[i].Fingerprint = computeFingerprint(root, findings[i])
+		findings[i].Fingerprint = computeFingerprint(root, findings[i], cache)
 	}
 	return findings
 }
@@ -57,7 +63,7 @@ func gitInfo(root string) (commit, branch string) {
 }
 
 func historyPath(root string) string {
-	return filepath.Join(root, ".BASTION", "history.jsonl")
+	return filepath.Join(bastionStateDir(root), "history.jsonl")
 }
 
 func loadHistory(root string) []HistoryEntry {
@@ -86,8 +92,8 @@ func loadHistory(root string) []HistoryEntry {
 }
 
 func saveHistoryEntry(root string, rep Report) error {
-	dir := filepath.Join(root, ".BASTION")
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	dir := bastionStateDir(root)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	commit, branch := gitInfo(root)
@@ -112,7 +118,7 @@ func saveHistoryEntry(root string, rep Report) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(historyPath(root), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	f, err := os.OpenFile(historyPath(root), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const version = "3.1.0"
+const version = "3.2.0"
 
 // ScanOptions holds all resolved runtime options for single-shot and watch-mode scans.
 type ScanOptions struct {
@@ -20,23 +20,26 @@ type ScanOptions struct {
 	RulesRoot   string
 	Format      string
 	OutFile     string
-	Offline     bool
-	FailOn      string
-	NoColor     bool
-	LongRun     bool
-	Deep        bool
-	Compiler    bool
-	DastURL     string
-	DastHeader  string
-	CloudK8s    bool
-	SaveHistory bool
-	NewOnly     bool
-	AutoFix     bool
-	AutoAccept  bool
+	Offline      bool
+	FailOn       string
+	NoColor      bool
+	AgentMode    bool
+	UseGitignore bool
+	Timeout      time.Duration
+	LongRun      bool
+	Deep         bool
+	Compiler     bool
+	DastURL      string
+	DastHeader   string
+	CloudK8s     bool
+	SaveHistory  bool
+	NewOnly      bool
+	AutoFix      bool
+	AutoAccept   bool
 	NoAutoConfig bool
-	EnginesFlag string
-	AllowEngine map[string]bool
-	ProjCfg     ProjectConfig
+	EnginesFlag  string
+	AllowEngine  map[string]bool
+	ProjCfg      ProjectConfig
 
 	// Track explicit CLI flags so hot-reloading .bastion.yml never clobbers CLI overrides.
 	CLIFailOn     string
@@ -113,8 +116,8 @@ func computeSummary(findings []Finding, dedupCount int, newOnly bool) Summary {
 	}
 }
 
-// smartDeduplicate collapses overlapping findings on the same (file, line, category) across engines,
-// keeping the highest-severity / richest finding (preserving CWE, fix suggestion, and dataflow trace).
+// smartDeduplicate collapses overlapping findings across DIFFERENT engines on the same (file, line, category)
+// (plus duplicate CVEs/DAST hits), while preserving distinct rules emitted by the same engine on the same line.
 func smartDeduplicate(findings []Finding) ([]Finding, int) {
 	best := make(map[string]Finding)
 	var order []string
@@ -126,6 +129,9 @@ func smartDeduplicate(findings []Finding) ([]Finding, int) {
 			key = fmt.Sprintf("vuln|%s|%s", strings.ToLower(f.File), strings.ToUpper(f.RuleID))
 		} else if f.Category == "DAST" {
 			key = fmt.Sprintf("dast|%s|%s", strings.ToLower(f.File), strings.ToLower(f.RuleID))
+		} else if f.Category == "ARCHITECTURE" || f.Line <= 0 {
+			// Never collapse distinct structural/naming rules or file-level (line 0) diagnostics.
+			key = fmt.Sprintf("rule|%s|%d|%s|%s", strings.ToLower(f.File), f.Line, f.Engine, strings.ToLower(f.RuleID))
 		} else {
 			key = fmt.Sprintf("%s|%d|%s", strings.ToLower(f.File), f.Line, f.Category)
 		}
@@ -135,6 +141,15 @@ func smartDeduplicate(findings []Finding) ([]Finding, int) {
 			best[key] = f
 			order = append(order, key)
 			continue
+		}
+		// Keep distinct rules from the SAME engine on the same line (e.g. noUnusedImports + noUnusedVariables).
+		if existing.Engine == f.Engine && !strings.EqualFold(existing.RuleID, f.RuleID) {
+			altKey := key + "|" + strings.ToLower(f.Engine) + "|" + strings.ToLower(f.RuleID)
+			if _, exists := best[altKey]; !exists {
+				best[altKey] = f
+				order = append(order, altKey)
+				continue
+			}
 		}
 		dedupCount++
 		replace := false
@@ -195,7 +210,9 @@ func buildAllowEngineMap(opts *ScanOptions) map[string]bool {
 	allow := map[string]bool{
 		"opengrep": true, "cppcheck": true, "biome": true, "oxlint": true,
 		"ruff": true, "gitleaks": true, "trivy": true, "osv-scanner": true,
-		"codeql": opts.Deep, "nuclei": opts.DastURL != "", "compiler": opts.Compiler, "trivy-k8s": opts.CloudK8s,
+		"hygiene": opts.ProjCfg.HygieneEnabled(),
+		"ls-lint": opts.ProjCfg.LsLintEnabled(),
+		"codeql":  opts.Deep, "nuclei": opts.DastURL != "", "compiler": opts.Compiler, "trivy-k8s": opts.CloudK8s,
 	}
 	if opts.EnginesFlag != "" {
 		for k := range allow {
@@ -241,10 +258,14 @@ func applyProjectConfigToOptions(opts *ScanOptions) {
 // merging with cached results from untouched engines for near-instant feedback.
 func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]EngineResult, prevHealth HealthMetrics) (Report, map[string]EngineResult, HealthMetrics) {
 	startAll := time.Now()
-	stack := detectStack(opts.TargetAbs)
+	if opts.Timeout > 0 {
+		fastEngineTimeout = opts.Timeout
+	}
+	ig := newIgnoreMatcher(opts.TargetAbs, opts.ProjCfg, opts.UseGitignore)
+	stack := detectStack(opts.TargetAbs, ig)
 
 	if opts.AutoFix {
-		fixedBy := runAutoFix(opts.BinDir, opts.TargetAbs, stack)
+		fixedBy := runAutoFix(opts.BinDir, opts.TargetAbs, stack, ig)
 		if len(fixedBy) > 0 {
 			fmt.Fprintf(os.Stderr, "Auto-fix applied via: %s\n", strings.Join(fixedBy, ", "))
 		}
@@ -252,7 +273,7 @@ func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	results := make(map[string]EngineResult, len(prevCache)+12)
+	results := make(map[string]EngineResult, len(prevCache)+14)
 	for k, v := range prevCache {
 		if opts.AllowEngine[k] {
 			results[k] = v
@@ -264,7 +285,7 @@ func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			health = runSCC(opts.BinDir, opts.TargetAbs)
+			health = runSCC(opts.BinDir, opts.TargetAbs, ig)
 		}()
 	}
 
@@ -292,14 +313,16 @@ func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]
 		}()
 	}
 
-	launch("opengrep", func() EngineResult { return runOpengrep(opts.BinDir, opts.RulesRoot, opts.TargetAbs, stack) })
+	launch("opengrep", func() EngineResult { return runOpengrep(opts.BinDir, opts.RulesRoot, opts.TargetAbs, stack, ig) })
 	launch("cppcheck", func() EngineResult { return runCppcheck(opts.BinDir, opts.TargetAbs, stack, opts.ProjCfg.CppCompileDB) })
-	launch("biome", func() EngineResult { return runBiome(opts.BinDir, opts.TargetAbs, stack) })
-	launch("oxlint", func() EngineResult { return runOxlint(opts.BinDir, opts.TargetAbs, stack) })
+	launch("biome", func() EngineResult { return runBiome(opts.BinDir, opts.TargetAbs, stack, ig) })
+	launch("oxlint", func() EngineResult { return runOxlint(opts.BinDir, opts.TargetAbs, stack, ig) })
 	launch("ruff", func() EngineResult { return runRuff(opts.BinDir, opts.TargetAbs, stack) })
-	launch("gitleaks", func() EngineResult { return runGitleaks(opts.BinDir, opts.TargetAbs) })
-	launch("trivy", func() EngineResult { return runTrivy(opts.BinDir, opts.TargetAbs, stack, opts.Offline) })
+	launch("gitleaks", func() EngineResult { return runGitleaks(opts.BinDir, opts.TargetAbs, ig) })
+	launch("trivy", func() EngineResult { return runTrivy(opts.BinDir, opts.TargetAbs, stack, opts.Offline, ig) })
 	launch("osv-scanner", func() EngineResult { return runOSVScanner(opts.BinDir, opts.TargetAbs, stack, opts.Offline, opts.Compiler) })
+	launch("hygiene", func() EngineResult { return runHygiene(opts.TargetAbs, ig) })
+	launch("ls-lint", func() EngineResult { return runLsLint(opts.BinDir, opts.TargetAbs, stack, ig) })
 
 	if opts.Deep || opts.AllowEngine["codeql"] {
 		launch("codeql", func() EngineResult { return runCodeQL(opts.BinDir, opts.TargetAbs, stack, opts.Offline) })
@@ -330,9 +353,10 @@ func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]
 	}
 
 	sort.Slice(statuses, func(i, j int) bool { return statuses[i].Name < statuses[j].Name })
-	cleanFindings, dedupCount := smartDeduplicate(allFindings)
-	cleanFindings = applyConfigFilters(cleanFindings, opts.ProjCfg)
-	cleanFindings = annotateReachability(opts.TargetAbs, stack, cleanFindings)
+	// Filter BEFORE deduplicating so ignored/excluded findings cannot suppress real findings or inflate dedup counts.
+	filteredFindings := applyConfigFilters(allFindings, opts.ProjCfg)
+	cleanFindings, dedupCount := smartDeduplicate(filteredFindings)
+	cleanFindings = annotateReachability(opts.TargetAbs, stack, ig, cleanFindings)
 	cleanFindings = attachFingerprints(opts.TargetAbs, cleanFindings)
 
 	history := loadHistory(opts.TargetAbs)
@@ -360,6 +384,9 @@ func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]
 	if opts.Offline {
 		modeParts = append(modeParts, "offline")
 	}
+	if opts.AgentMode {
+		modeParts = append(modeParts, "agent")
+	}
 	if len(modeParts) == 0 {
 		modeParts = append(modeParts, "fast")
 	}
@@ -378,6 +405,9 @@ func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]
 		Findings:   cleanFindings,
 		History:    history,
 	}
+	if opts.AgentMode {
+		rep.Agent = buildAgentSummary(rep)
+	}
 
 	if opts.SaveHistory && !opts.NewOnly {
 		if err := saveHistoryEntry(opts.TargetAbs, rep); err != nil {
@@ -393,11 +423,21 @@ func executeScan(opts ScanOptions, subset map[string]bool, prevCache map[string]
 func emitReport(rep Report, opts ScanOptions) {
 	var output string
 	var err error
-	switch strings.ToLower(opts.Format) {
+	fmtName := strings.ToLower(opts.Format)
+	if opts.AgentMode && (fmtName == "cli" || fmtName == "text" || fmtName == "") {
+		fmtName = "agent"
+	}
+	switch fmtName {
+	case "agent":
+		output = formatAgent(rep)
 	case "cli", "text":
 		output = formatCLI(rep, opts.NoColor)
 	case "json":
-		output, err = formatJSON(rep)
+		if opts.AgentMode {
+			output, err = formatCompactJSON(rep)
+		} else {
+			output, err = formatJSON(rep)
+		}
 	case "sarif":
 		output, err = formatSARIF(rep)
 	case "html":
@@ -405,7 +445,7 @@ func emitReport(rep Report, opts ScanOptions) {
 	case "md", "markdown":
 		output = formatMarkdown(rep)
 	default:
-		fmt.Fprintf(os.Stderr, "unsupported format: %s (use cli, json, sarif, html, md)\n", opts.Format)
+		fmt.Fprintf(os.Stderr, "unsupported format: %s (use cli, agent, json, sarif, html, md)\n", opts.Format)
 		os.Exit(2)
 	}
 	if err != nil {
@@ -426,12 +466,15 @@ func emitReport(rep Report, opts ScanOptions) {
 }
 
 func main() {
-	format := flag.String("format", "cli", "Output format: cli, json, sarif, html, md")
+	format := flag.String("format", "cli", "Output format: cli, agent, json, sarif, html, md")
 	outFile := flag.String("out", "", "Write report to file instead of stdout")
 	offline := flag.Bool("offline", false, "Run completely offline (skip online DB/pack downloads)")
-	enginesFlag := flag.String("engines", "", "Comma-separated engines (opengrep,cppcheck,biome,oxlint,ruff,gitleaks,trivy,osv-scanner,codeql,nuclei,compiler)")
+	enginesFlag := flag.String("engines", "", "Comma-separated engines (opengrep,cppcheck,biome,oxlint,ruff,gitleaks,trivy,osv-scanner,hygiene,ls-lint,codeql,nuclei,compiler)")
 	failOn := flag.String("fail-on", "none", "Exit with code 1 if findings >= severity (critical, high, medium, low, none)")
 	noColor := flag.Bool("no-color", false, "Disable ANSI colors in CLI output")
+	agentMode := flag.Bool("agent", false, "AI agent mode: compact, grouped, zero-ANSI output with prioritized fix plan (or compact JSON with --format json)")
+	noGitignore := flag.Bool("no-gitignore", false, "Scan files normally ignored by .gitignore")
+	timeout := flag.Duration("timeout", 45*time.Second, "Per-engine timeout for fast scanners (e.g. 30s, 2m)")
 	listEngines := flag.Bool("list-engines", false, "List all bundled engines and exit")
 
 	// Smart auto-config & live development watch mode
@@ -464,6 +507,7 @@ Usage:
 
 Fast Daily Mode (zero dependencies, ~2-10s):
   BASTION .                                     # Smart auto-config + fast scan
+  BASTION . -agent                              # Compact, grouped digest + fix plan for AI agents
   BASTION . --watch                             # Live watch mode with targeted rescans & config hot-reload
   BASTION . --init                              # Interactive setup/sync for .bastion.yml
   BASTION . --format html --out report.html
@@ -488,7 +532,7 @@ Flags:
 	}
 	valueFlags := map[string]bool{
 		"format": true, "out": true, "engines": true, "fail-on": true,
-		"dast": true, "dast-header": true, "watch-interval": true,
+		"dast": true, "dast-header": true, "watch-interval": true, "timeout": true,
 	}
 	for i := 0; i < len(rawArgs); i++ {
 		a := rawArgs[i]
@@ -505,7 +549,10 @@ Flags:
 			targetArg = a
 		}
 	}
-	_ = flag.CommandLine.Parse(flagArgs)
+	if err := flag.CommandLine.Parse(flagArgs); err != nil {
+		fmt.Fprintf(os.Stderr, "invalid flag: %v\n", err)
+		os.Exit(2)
+	}
 
 	watchMode := *watch || *watchShort
 	autoAccept := *yes || *yesShort
@@ -542,14 +589,18 @@ Flags:
 			{"trivy", exeName("trivy"), "aquasecurity/trivy (Dependency CVEs/SCA, IaC & --cloud-k8s)"},
 			{"osv-scanner", exeName("osv-scanner"), "google/osv-scanner (Google OSV CVEs, supply-chain malware & Go/Rust call analysis)"},
 			{"scc", exeName("scc"), "boyter/scc (LOC, cyclomatic complexity & code health metrics)"},
+			{"hygiene", "", "bastion/builtin (God-file bloat, dir crowding, deep nesting, vague/mixed naming)"},
+			{"ls-lint", exeName("ls-lint"), "loeffel-io/ls-lint (Multi-language file/directory naming rules via .ls-lint.yml)"},
 			{"codeql", filepath.Join("codeql", exeName("codeql")), "github/codeql-cli-binaries (--deep / --long cross-file taint tracking)"},
 			{"nuclei", exeName("nuclei"), "projectdiscovery/nuclei (--dast <url> live vulnerability & API scanning)"},
 			{"katana", exeName("katana"), "projectdiscovery/katana (--dast <url> JS/SPA endpoint crawler)"},
 		} {
-			exe := filepath.Join(binDir, item[1])
-			status := "MISSING"
-			if _, err := os.Stat(exe); err == nil {
-				status = "READY"
+			status := "READY"
+			if item[1] != "" {
+				exe := filepath.Join(binDir, item[1])
+				if _, err := os.Stat(exe); err != nil {
+					status = "MISSING"
+				}
 			}
 			fmt.Printf("  %-12s [%-7s] %s\n", item[0], status, item[2])
 		}
@@ -572,7 +623,7 @@ Flags:
 	projCfg := loadProjectConfig(targetAbs)
 
 	// Smart auto-discovery & incremental .bastion.yml sync
-	if !*noAutoConfig || *initCfg {
+	if (!*noAutoConfig || *initCfg) && (!*agentMode || *initCfg) {
 		isCLIFormat := strings.EqualFold(*format, "cli") || strings.EqualFold(*format, "text")
 		interactive := isInteractiveTerminal() && !autoAccept && (isCLIFormat || *initCfg)
 		projCfg, _ = syncProjectConfig(targetAbs, projCfg, SyncOptions{
@@ -592,7 +643,10 @@ Flags:
 		BinDir:        binDir,
 		RulesRoot:     rulesRoot,
 		OutFile:       *outFile,
-		NoColor:       *noColor,
+		NoColor:       *noColor || *agentMode,
+		AgentMode:     *agentMode,
+		UseGitignore:  !*noGitignore,
+		Timeout:       *timeout,
 		LongRun:       *longRun,
 		Deep:          *deep,
 		CloudK8s:      *cloudK8s,

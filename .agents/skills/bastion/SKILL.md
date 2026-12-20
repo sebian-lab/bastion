@@ -9,7 +9,15 @@ Use `bastion` when asked to audit a codebase for security vulnerabilities, secre
 
 ## Commands
 
-- **Fast full-stack scan (JSON for agent parsing)**:
+- **AI agent digest (compact, grouped by file+rule, prioritized fix plan)**:
+  ```bash
+  bastion . -agent --offline
+  ```
+- **Compact JSON with `agent` digest**:
+  ```bash
+  bastion . -agent --offline --format json
+  ```
+- **Fast full-stack scan (pretty JSON)**:
   ```bash
   bastion . --offline --format json --out bastion-report.json
   ```

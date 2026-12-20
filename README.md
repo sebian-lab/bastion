@@ -2,7 +2,7 @@
 
 # Bastion
 
-**One binary. Twelve security & code-quality engines. Zero Docker.**
+**One binary. Fourteen security, architecture & code-quality engines. Zero Docker.**
 
 [![CI](https://github.com/sebian-lab/bastion/actions/workflows/ci.yml/badge.svg)](https://github.com/sebian-lab/bastion/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sebian-lab/bastion?color=blue)](https://github.com/sebian-lab/bastion/releases)
@@ -33,9 +33,10 @@ Running SAST, DAST, dependency CVEs, secret scanning, linters, and code health n
 **Bastion** wraps industry-standard open-source engines into **one fast, cross-platform Go CLI** with:
 - **Zero-config auto-detection** across JS/TS/Vite, Python, Java, C/C++, Rust, Go, CSS, and Docker/IaC
 - **Cross-engine deduplication** & unified `A`–`F` quality grading
-- **5 output formats**: Colorized CLI, JSON, SARIF 2.1.0, Markdown, and a single-file dark-mode HTML dashboard
-- **Fast by default (~2–10s)**, with opt-in `--deep` (CodeQL cross-file taint), `--dast` (Katana + Nuclei), and `--compiler` (`clippy`/`clang-tidy`)
-- **Built for AI Coding Agents**: Give Claude Code, Cursor, Antigravity, or Codex a single deterministic `--format json` security & lint gate to catch agent-introduced bugs, hallucinations, and leaked secrets before committing
+- **6 output formats**: Colorized CLI, AI Agent digest (`-agent`), JSON, SARIF 2.1.0, Markdown, and a single-file dark-mode HTML dashboard
+- **Smart `.gitignore` & generated-file filtering** (respects `.gitignore` + `.bastion.yml` `exclude`, skips `*.d.ts`/`*.min.js`/`.wrangler`, `--no-gitignore` opt-out)
+- **Fast by default (~2–10s)**, with per-engine `--timeout`, opt-in `--deep` (CodeQL cross-file taint), `--dast` (Katana + Nuclei), and `--compiler` (`clippy`/`clang-tidy`)
+- **Built for AI Coding Agents**: Run `bastion . -agent` for a compact, zero-ANSI, grouped digest with exact line lists and a prioritized fix plan (or `-agent --format json` for minified JSON with `agent` digest)
 
 ---
 
@@ -71,6 +72,8 @@ cd bastion/src && go build -ldflags="-s -w" -o ../bastion .
 ### Fast Daily Scan & Live Watch Mode
 ```bash
 bastion .                                     # Smart auto-config (Vite/Python/C++/URLs) + colorized CLI dashboard
+bastion . -agent                              # Compact, grouped digest + prioritized fix plan for AI agents
+bastion . -agent --format json                # Minified JSON with grouped `agent` summary
 bastion . --watch                             # Live dev watch mode: targeted rescans + .bastion.yml hot-reload
 bastion watch .                               # Shorthand for `bastion . --watch`
 bastion . --init                              # Interactive setup/sync wizard for .bastion.yml
@@ -78,6 +81,7 @@ bastion . --yes                               # Auto-accept newly detected confi
 bastion . --format html --out report.html     # Interactive dark-mode HTML report
 bastion . --format json --out report.json     # Machine-readable JSON
 bastion . --offline --fail-on high            # 100% offline CI quality gate
+bastion . --no-gitignore --timeout 90s        # Include gitignored files and raise per-engine timeout
 ```
 
 ### Deep Audit, Live DAST & CI Gates
@@ -124,6 +128,8 @@ bastion . --fix                               # Auto-fix deterministic Biome / O
 | **Secrets** | [`gitleaks/gitleaks`](https://github.com/gitleaks/gitleaks) | Default | API keys, tokens, credentials & private keys across all files |
 | **SCA & Malware** | [`aquasecurity/trivy`](https://github.com/aquasecurity/trivy) + [`google/osv-scanner`](https://github.com/google/osv-scanner) | Default / `--cloud-k8s` | Dependency CVEs, `MAL-*` supply-chain malware, reachability & IaC |
 | **Code Health** | [`boyter/scc`](https://github.com/boyter/scc) + built-in detector | Default | LOC, cyclomatic complexity & copy-paste duplication `%` |
+| **Architecture & Hygiene** | Built-in Go scanner | Default | God-file bloat, dir crowding, deep nesting, vague/mixed naming |
+| **Naming Rules** | [`loeffel-io/ls-lint`](https://github.com/loeffel-io/ls-lint) | Default | Multi-language file/directory casing conventions (`.ls-lint.yml` or zero-config) |
 | **Compiler Boost** | `cargo clippy` + `clang-tidy` | `--compiler` / `--long` | Full type/lifetime checks when local toolchains are present |
 
 ---

@@ -73,6 +73,26 @@ type Summary struct {
 	ByEngine      map[string]int `json:"by_engine"`
 }
 
+type AgentIssue struct {
+	Severity   string `json:"severity"`
+	Category   string `json:"category"`
+	File       string `json:"file"`
+	Engine     string `json:"engine"`
+	RuleID     string `json:"rule_id"`
+	Count      int    `json:"count"`
+	Lines      []int  `json:"lines,omitempty"`
+	Message    string `json:"message"`
+	Suggestion string `json:"suggestion,omitempty"`
+	CWE        string `json:"cwe,omitempty"`
+	Dataflow   string `json:"dataflow,omitempty"`
+}
+
+type AgentSummary struct {
+	AutoFixable int          `json:"auto_fixable"`
+	NextSteps   []string     `json:"next_steps,omitempty"`
+	Issues      []AgentIssue `json:"issues,omitempty"`
+}
+
 type Report struct {
 	Tool       string         `json:"tool"`
 	Version    string         `json:"version"`
@@ -85,5 +105,6 @@ type Report struct {
 	Summary    Summary        `json:"summary"`
 	Engines    []EngineStatus `json:"engines"`
 	Findings   []Finding      `json:"findings"`
+	Agent      *AgentSummary  `json:"agent,omitempty"`
 	History    []HistoryEntry `json:"history,omitempty"`
 }

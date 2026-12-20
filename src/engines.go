@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"time"
 )
+
+var fastEngineTimeout = 45 * time.Second
 
 type EngineResult struct {
 	Status   EngineStatus
@@ -34,7 +37,18 @@ func relPath(root, p string) string {
 }
 
 func runCmd(bin string, args []string, workdir string) ([]byte, []byte, error) {
-	cmd := exec.Command(bin, args...)
+	return runCmdTimeout(bin, args, workdir, 0)
+}
+
+func runCmdTimeout(bin string, args []string, workdir string, timeout time.Duration) ([]byte, []byte, error) {
+	var cmd *exec.Cmd
+	if timeout > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd = exec.CommandContext(ctx, bin, args...)
+	} else {
+		cmd = exec.Command(bin, args...)
+	}
 	if workdir != "" {
 		cmd.Dir = workdir
 	}
@@ -43,6 +57,20 @@ func runCmd(bin string, args []string, workdir string) ([]byte, []byte, error) {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+func trivyDBExists() bool {
+	if cacheDir, err := os.UserCacheDir(); err == nil {
+		if fileExists(filepath.Join(cacheDir, "trivy", "db", "trivy.db")) {
+			return true
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if fileExists(filepath.Join(home, ".cache", "trivy", "db", "trivy.db")) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeSev(s string) string {
@@ -61,7 +89,7 @@ func normalizeSev(s string) string {
 }
 
 // 1. OPENGREP + OFFICIAL SEMGREP-RULES (Multi-language SAST + Taint Analysis)
-func runOpengrep(binDir, rulesRoot, target string, stack StackInfo) EngineResult {
+func runOpengrep(binDir, rulesRoot, target string, stack StackInfo, ig *ignoreMatcher) EngineResult {
 	st := EngineStatus{Name: "opengrep", Repo: "opengrep/opengrep + semgrep/semgrep-rules"}
 	exe := filepath.Join(binDir, exeName("opengrep"))
 	if _, err := os.Stat(exe); err != nil {
@@ -116,8 +144,14 @@ func runOpengrep(binDir, rulesRoot, target string, stack StackInfo) EngineResult
 		jobs = 1
 	}
 	args := []string{"scan", "--json", "--quiet", "-j", strconv.Itoa(jobs)}
-	for _, ex := range []string{"node_modules", "dist", "build", ".venv", "venv", "target", "vendor", ".git", "__pycache__"} {
+	for _, ex := range ig.skipDirNames() {
 		args = append(args, "--exclude", ex)
+	}
+	for _, ex := range ig.skipFileNames() {
+		args = append(args, "--exclude", ex)
+	}
+	for _, pat := range []string{"*.d.ts", "*.min.js", "*.min.css", "*.bundle.js", "*.map"} {
+		args = append(args, "--exclude", pat)
 	}
 	for _, d := range langDirs {
 		args = append(args, "--config", d)
@@ -125,8 +159,13 @@ func runOpengrep(binDir, rulesRoot, target string, stack StackInfo) EngineResult
 	args = append(args, target)
 
 	start := time.Now()
-	stdout, _, _ := runCmd(exe, args, "")
+	stdout, _, err := runCmdTimeout(exe, args, "", fastEngineTimeout)
 	st.DurationMs = time.Since(start).Milliseconds()
+	if err != nil && len(stdout) == 0 {
+		st.Status = "error"
+		st.Note = "opengrep timed out or failed"
+		return EngineResult{Status: st}
+	}
 
 	var parsed struct {
 		Results []struct {
@@ -278,7 +317,7 @@ func runCppcheck(binDir, target string, stack StackInfo, cppCompileDB string) En
 	}
 
 	start := time.Now()
-	_, stderr, _ := runCmd(exe, args, "")
+	_, stderr, _ := runCmdTimeout(exe, args, "", fastEngineTimeout)
 	st.DurationMs = time.Since(start).Milliseconds()
 
 	var parsed struct {
@@ -356,7 +395,13 @@ func runCppcheck(binDir, target string, stack StackInfo, cppCompileDB string) En
 }
 
 // 3. BIOME (JS, TS, JSX, TSX, Vite, CSS, JSON)
-func runBiome(binDir, target string, stack StackInfo) EngineResult {
+var biomeExts = map[string]bool{
+	".js": true, ".mjs": true, ".cjs": true, ".jsx": true,
+	".ts": true, ".mts": true, ".cts": true, ".tsx": true,
+	".css": true, ".scss": true, ".json": true, ".jsonc": true,
+}
+
+func runBiome(binDir, target string, stack StackInfo, ig *ignoreMatcher) EngineResult {
 	st := EngineStatus{Name: "biome", Repo: "biomejs/biome"}
 	if !stack.HasJS && !stack.HasCSS && !stack.HasJSON {
 		st.Status = "skipped"
@@ -370,10 +415,32 @@ func runBiome(binDir, target string, stack StackInfo) EngineResult {
 		return EngineResult{Status: st}
 	}
 
-	start := time.Now()
-	stdout, _, _ := runCmd(exe, []string{"lint", "--reporter=json", "."}, target)
-	st.DurationMs = time.Since(start).Milliseconds()
+	files := collectLintableFiles(target, ig, biomeExts)
+	if len(files) == 0 {
+		st.Status = "skipped"
+		st.Note = "no lintable JS/TS/CSS/JSON files"
+		return EngineResult{Status: st}
+	}
 
+	start := time.Now()
+	var findings []Finding
+	const batchSize = 150
+	for i := 0; i < len(files); i += batchSize {
+		end := i + batchSize
+		if end > len(files) {
+			end = len(files)
+		}
+		args := append([]string{"lint", "--reporter=json", "--files-ignore-unknown=true", "--max-diagnostics=none"}, files[i:end]...)
+		stdout, _, _ := runCmdTimeout(exe, args, target, fastEngineTimeout)
+		findings = append(findings, parseBiomeJSON(target, stdout)...)
+	}
+	st.DurationMs = time.Since(start).Milliseconds()
+	st.Status = "ok"
+	st.Findings = len(findings)
+	return EngineResult{Status: st, Findings: findings}
+}
+
+func parseBiomeJSON(target string, stdout []byte) []Finding {
 	raw := bytes.TrimSpace(stdout)
 	if idx := bytes.IndexByte(raw, '{'); idx >= 0 {
 		raw = raw[idx:]
@@ -401,27 +468,30 @@ func runBiome(binDir, target string, stack StackInfo) EngineResult {
 	}
 
 	if len(raw) == 0 || json.Unmarshal(raw, &parsed) != nil {
-		st.Status = "ok"
-		return EngineResult{Status: st}
+		return nil
 	}
 
 	var findings []Finding
 	for _, d := range parsed.Diagnostics {
-		sev := "MEDIUM"
+		lowerCat := strings.ToLower(d.Category)
+		sev := "LOW"
 		switch strings.ToLower(d.Severity) {
 		case "fatal", "error":
 			sev = "HIGH"
 		case "warning":
-			sev = "MEDIUM"
+			if strings.Contains(lowerCat, "correctness") || strings.Contains(lowerCat, "suspicious") || strings.Contains(lowerCat, "security") {
+				sev = "MEDIUM"
+			} else {
+				sev = "LOW"
+			}
 		case "information", "info":
 			sev = "INFO"
 		}
 		cat := "BEST_PRACTICE"
-		lowerCat := strings.ToLower(d.Category)
 		switch {
 		case strings.Contains(lowerCat, "security"):
 			cat = "SECURITY"
-			if sev == "MEDIUM" {
+			if sev == "MEDIUM" || sev == "LOW" {
 				sev = "HIGH"
 			}
 		case strings.Contains(lowerCat, "performance"):
@@ -445,13 +515,11 @@ func runBiome(binDir, target string, stack StackInfo) EngineResult {
 			Suggestion: suggestion,
 		})
 	}
-	st.Status = "ok"
-	st.Findings = len(findings)
-	return EngineResult{Status: st, Findings: findings}
+	return findings
 }
 
 // 4. OXLINT (JS, TS, JSX, TSX, Vite, React)
-func runOxlint(binDir, target string, stack StackInfo) EngineResult {
+func runOxlint(binDir, target string, stack StackInfo, ig *ignoreMatcher) EngineResult {
 	st := EngineStatus{Name: "oxlint", Repo: "oxc-project/oxc"}
 	if !stack.HasJS {
 		st.Status = "skipped"
@@ -465,8 +533,23 @@ func runOxlint(binDir, target string, stack StackInfo) EngineResult {
 		return EngineResult{Status: st}
 	}
 
+	args := []string{"--format", "json", "-D", "correctness", "-W", "perf", "-W", "suspicious"}
+	if ig != nil && ig.useGitignore {
+		giPath := filepath.Join(target, ".gitignore")
+		if fileExists(giPath) {
+			args = append(args, "--ignore-path", giPath)
+		}
+	}
+	for _, d := range ig.skipDirNames() {
+		args = append(args, "--ignore-pattern", d+"/**")
+	}
+	for _, pat := range []string{"**/*.d.ts", "**/*.min.js", "**/*.bundle.js"} {
+		args = append(args, "--ignore-pattern", pat)
+	}
+	args = append(args, ".")
+
 	start := time.Now()
-	stdout, _, _ := runCmd(exe, []string{"--format", "json", "-D", "correctness", "-W", "perf", "-W", "suspicious", "."}, target)
+	stdout, _, _ := runCmdTimeout(exe, args, target, fastEngineTimeout)
 	st.DurationMs = time.Since(start).Milliseconds()
 
 	var parsed struct {
@@ -493,17 +576,23 @@ func runOxlint(binDir, target string, stack StackInfo) EngineResult {
 
 	var findings []Finding
 	for _, d := range parsed.Diagnostics {
+		rel := relPath(target, d.Filename)
+		if (ig != nil && ig.shouldIgnore(rel, false)) || isGeneratedOrMinified(rel) {
+			continue
+		}
+		lowerCode := strings.ToLower(d.Code)
 		sev := "MEDIUM"
 		if strings.EqualFold(d.Severity, "error") {
 			sev = "HIGH"
+		} else if strings.Contains(lowerCode, "no-array-sort") || strings.Contains(lowerCode, "no-underscore-dangle") || strings.Contains(lowerCode, "consistent-function-scoping") {
+			sev = "LOW"
 		}
 		cat := "BEST_PRACTICE"
-		lowerCode := strings.ToLower(d.Code)
 		switch {
 		case strings.Contains(lowerCode, "eval") || strings.Contains(lowerCode, "script") || strings.Contains(lowerCode, "security"):
 			cat = "SECURITY"
 			sev = "HIGH"
-		case strings.Contains(lowerCode, "perf"):
+		case strings.Contains(lowerCode, "perf") || strings.Contains(lowerCode, "map-spread") || strings.Contains(lowerCode, "await-in-loop"):
 			cat = "PERFORMANCE"
 		case strings.Contains(lowerCode, "unused") || strings.Contains(lowerCode, "undef") || strings.Contains(lowerCode, "eqeqeq"):
 			cat = "BUG"
@@ -518,7 +607,7 @@ func runOxlint(binDir, target string, stack StackInfo) EngineResult {
 			RuleID:     d.Code,
 			Severity:   sev,
 			Category:   cat,
-			File:       relPath(target, d.Filename),
+			File:       rel,
 			Line:       line,
 			Column:     col,
 			Message:    d.Message,
@@ -546,12 +635,12 @@ func runRuff(binDir, target string, stack StackInfo) EngineResult {
 	}
 
 	start := time.Now()
-	stdout, _, _ := runCmd(exe, []string{
+	stdout, _, _ := runCmdTimeout(exe, []string{
 		"check",
 		"--output-format", "json",
 		"--select", "E,W,F,B,S,PERF,C90,UP,SIM",
 		target,
-	}, "")
+	}, "", fastEngineTimeout)
 	st.DurationMs = time.Since(start).Milliseconds()
 
 	var items []struct {
@@ -620,7 +709,7 @@ func runRuff(binDir, target string, stack StackInfo) EngineResult {
 }
 
 // 6. GITLEAKS (Secrets & Credentials across all files)
-func runGitleaks(binDir, target string) EngineResult {
+func runGitleaks(binDir, target string, ig *ignoreMatcher) EngineResult {
 	st := EngineStatus{Name: "gitleaks", Repo: "gitleaks/gitleaks"}
 	exe := filepath.Join(binDir, exeName("gitleaks"))
 	if _, err := os.Stat(exe); err != nil {
@@ -629,7 +718,7 @@ func runGitleaks(binDir, target string) EngineResult {
 		return EngineResult{Status: st}
 	}
 
-	tmpFile, err := os.CreateTemp("", "BASTION-gitleaks-*.json")
+	tmpFile, err := os.CreateTemp("", "bastion-gitleaks-*.json")
 	if err != nil {
 		st.Status = "error"
 		st.Note = err.Error()
@@ -640,7 +729,7 @@ func runGitleaks(binDir, target string) EngineResult {
 	defer os.Remove(tmpPath)
 
 	start := time.Now()
-	_, _, _ = runCmd(exe, []string{"dir", target, "--report-format", "json", "--report-path", tmpPath, "--no-banner"}, "")
+	_, _, _ = runCmdTimeout(exe, []string{"dir", target, "--report-format", "json", "--report-path", tmpPath, "--no-banner"}, "", fastEngineTimeout)
 	st.DurationMs = time.Since(start).Milliseconds()
 
 	data, err := os.ReadFile(tmpPath)
@@ -662,13 +751,19 @@ func runGitleaks(binDir, target string) EngineResult {
 	}
 
 	var findings []Finding
+	skippedIgnored := 0
 	for _, l := range leaks {
+		rel := relPath(target, l.File)
+		if ig != nil && ig.shouldIgnore(rel, false) {
+			skippedIgnored++
+			continue
+		}
 		findings = append(findings, Finding{
 			Engine:     "gitleaks",
 			RuleID:     l.RuleID,
 			Severity:   "CRITICAL",
 			Category:   "SECRET",
-			File:       relPath(target, l.File),
+			File:       rel,
 			Line:       l.StartLine,
 			Column:     l.StartColumn,
 			Message:    fmt.Sprintf("Hardcoded secret detected: %s", l.Description),
@@ -678,11 +773,14 @@ func runGitleaks(binDir, target string) EngineResult {
 	}
 	st.Status = "ok"
 	st.Findings = len(findings)
+	if skippedIgnored > 0 {
+		st.Note = fmt.Sprintf("skipped %d gitignored/excluded secret match(es); pass --no-gitignore to include", skippedIgnored)
+	}
 	return EngineResult{Status: st, Findings: findings}
 }
 
 // 7. TRIVY (SCA Dependencies / CVEs + IaC Misconfigurations)
-func runTrivy(binDir, target string, stack StackInfo, offline bool) EngineResult {
+func runTrivy(binDir, target string, stack StackInfo, offline bool, ig *ignoreMatcher) EngineResult {
 	st := EngineStatus{Name: "trivy", Repo: "aquasecurity/trivy"}
 	if !stack.HasDepsIaC {
 		st.Status = "skipped"
@@ -696,15 +794,28 @@ func runTrivy(binDir, target string, stack StackInfo, offline bool) EngineResult
 		return EngineResult{Status: st}
 	}
 
-	args := []string{"fs", "--scanners", "vuln,misconfig", "--format", "json", "--quiet"}
+	args := []string{"fs", "--scanners", "vuln,misconfig", "--format", "json", "--quiet", "--timeout", fastEngineTimeout.String()}
+	if skipDirs := ig.skipDirNames(); len(skipDirs) > 0 {
+		args = append(args, "--skip-dirs", strings.Join(skipDirs, ","))
+	}
+	if skipFiles := ig.skipFileNames(); len(skipFiles) > 0 {
+		args = append(args, "--skip-files", strings.Join(skipFiles, ","))
+	}
 	if offline {
-		args = []string{"fs", "--scanners", "misconfig", "--format", "json", "--quiet", "--offline-scan"}
+		args = append(args, "--offline-scan", "--skip-db-update", "--skip-check-update")
+	} else if trivyDBExists() {
+		args = append(args, "--skip-db-update", "--skip-check-update")
 	}
 	args = append(args, target)
 
 	start := time.Now()
-	stdout, _, _ := runCmd(exe, args, "")
+	stdout, _, err := runCmdTimeout(exe, args, "", fastEngineTimeout+5*time.Second)
 	st.DurationMs = time.Since(start).Milliseconds()
+	if err != nil && len(bytes.TrimSpace(stdout)) == 0 {
+		st.Status = "error"
+		st.Note = "trivy timed out or failed (try --offline or --timeout)"
+		return EngineResult{Status: st}
+	}
 
 	var parsed struct {
 		Results []struct {
@@ -815,7 +926,7 @@ func runOSVScanner(binDir, target string, stack StackInfo, offline, compilerMode
 	args = append(args, "-r", target)
 
 	start := time.Now()
-	stdout, _, _ := runCmd(exe, args, "")
+	stdout, _, _ := runCmdTimeout(exe, args, "", fastEngineTimeout)
 	st.DurationMs = time.Since(start).Milliseconds()
 
 	var parsed struct {
